@@ -84,8 +84,8 @@ model, because plain `recognize()` tops out around 30 s.
 The speech home is the volume `private:data:/data`: the venv and the model survive a recreate. A
 fresh volume pays the bootstrap once. The container needs outbound access to PyPI (`pypi.org`,
 `files.pythonhosted.org`) and the Hugging Face hub (`huggingface.co` and its download CDN) on that
-first transcription; none of them takes a platform secret, so `.config/qits/egress.yml` declares no
-route. A deployment that cannot reach them pre-seeds the volume with a built venv
+first transcription; none of them takes a platform secret, so the repository carries no
+`.config/qits/egress.yml` (as qits-stt-service carried none): the calls go out by public name. A deployment that cannot reach them pre-seeds the volume with a built venv
 (`/data/speech/venv`) and a warm cache (`/data/speech/huggingface`).
 
 The interpreter is python3.12, not ubi9's `python3` (3.9): onnx-asr does not publish for 3.9, and
