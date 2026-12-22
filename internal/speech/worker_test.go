@@ -109,9 +109,13 @@ func TestAWorkerThatExitedBetweenRequestsIsReplaced(t *testing.T) {
 	if text, err := w.Transcribe("a.wav"); err != nil || text != "one" {
 		t.Fatalf("text %q, err %v", text, err)
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for w.proc != nil && w.proc.alive() && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
+	w.mu.Lock()
+	p := w.proc
+	w.mu.Unlock()
+	select {
+	case <-p.exited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the worker did not exit")
 	}
 	if text, err := w.Transcribe("b.wav"); err != nil || text != "one" {
 		t.Fatalf("text %q, err %v", text, err)
