@@ -94,7 +94,18 @@ download CDN); the container needs neither, so the repository carries no `.confi
 (as qits-stt-service carried none). This is a deliberate change from the Java qits-stt-service, which
 downloaded on the first request into a volume; its reason, that a volume shadows the image path, no
 longer applies. A new onnx-asr version is a change of the pin in `docker/Dockerfile` and in
-`speech.Package` (`internal/speech/service.go`) together. Follow-up qits-4723 puts PyPI and Hugging
+`speech.Package` (`internal/speech/service.go`) together.
+
+**The model revisions are pinned too, and must stay pinned.** The hub repositories move: from
+2026-12-17 on, the int8 files of `istupakov/parakeet-tdt-0.6b-v2-onnx` transcribe every clip to an
+empty string (measured 2026-12-22; only the model revision mattered, not onnx-asr, onnxruntime or
+numpy). The Dockerfile fetches Parakeet at `adf8a747` and silero at `b3e3ee3c`, points each cache's
+`refs/main` at its pin (the unchanged worker asks for `main`), and proves the pair offline. Moving a
+pin means transcribing a real clip with it first; `{"ready": true}` alone does not show that the
+text is right.
+
+Memory: the worker holds about 0.95 GiB after `ready` and peaked at 1.2 GiB on a 16-minute clip, so
+`memory: 1536m` in `deployments.yml`, which carries the numbers. Follow-up qits-4723 puts PyPI and Hugging
 Face pull-through caches in qits-artifacts, so the build downloads through the platform.
 
 The interpreter is python3.12, not ubi9's `python3` (3.9): onnx-asr does not publish for 3.9, and

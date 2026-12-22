@@ -31,10 +31,18 @@ certificate_reload: memory
 # The venv and the Parakeet models are in the image (built at release, see docker/Dockerfile), so
 # the service needs no volume and makes no download at runtime.
 
-# The Go binary itself is ~20-40 MiB; the resident python worker with Parakeet (int8) and silero
-# loaded is most of this. Raise it if the worker is OOM-killed (the request then fails 500 and the
-# next one respawns it).
-memory: 384m
+# Measured 2026-12-22 (qits-4335): the python worker on this image's stack (onnx-asr 0.13.0,
+# onnxruntime 1.32.0, the pinned model revisions, int8), by its RSS / anon RSS in MiB:
+#   after `ready` 961 / 937; after an 11 s clip 1033 / 1008; after a 66 s clip (the silero path)
+#   1071 / 1047; peak during a 16 min clip just under the 30 MiB cap 1221 / 1194, back to 1072 after.
+# Measured as a process on python 3.11, not as the built container's cgroup memory.peak: no docker
+# daemon in the workspace. The Go binary adds a few tens of MiB. 1536m leaves ~280 MiB above the peak.
+#
+# IDLE IS MUCH LOWER, AND THAT IS NOT A REASON TO LOWER THIS. With QITS_SPEECH_WARMUP_ON_START off
+# (the default) the worker, and with it the ~1 GiB model, is spawned on the first transcription only;
+# until then the container holds the Go binary alone. A limit sized from an idle container would let
+# every first transcription end in an OOM kill and a 500 while health stays green.
+memory: 1536m
 
 # This application's own qits-idp service client: the deployer injects QITS_RESOURCE_IDP_URL,
 # _CLIENT_ID and _CLIENT_SECRET. The gate introspects qits_tok_ values and session cookies with it,

@@ -23,7 +23,9 @@
   models once (the build fails unless the worker prints `{"ready": true}`), then sets
   `HF_HUB_OFFLINE=1`. The release build needs PyPI and huggingface.co; the container needs neither
   and has no volume. A new onnx-asr version is a change of the pin in the Dockerfile and
-  `speech.Package` together. The lazy bootstrap stays for runs outside the image. Follow-up
+  `speech.Package` together. The Parakeet and silero hub revisions are pinned (ARGs in the
+  Dockerfile): the current int8 Parakeet upload transcribes everything to "", so never unpin them,
+  and check a moved pin with a real clip, not with the ready greeting. The lazy bootstrap stays for runs outside the image. Follow-up
   qits-4723: PyPI and Hugging Face pull-through caches in qits-artifacts.
 - **python3.12, not python3**, in the image: ubi9's python3 is 3.9 and onnx-asr does not publish
   for it. `QITS_SPEECH_PYTHON` only creates the venv; every later call goes through
