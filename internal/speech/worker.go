@@ -65,7 +65,9 @@ type process struct {
 // errTimeout is a read that did not complete within its budget.
 type errTimeout struct{ after time.Duration }
 
-func (e errTimeout) Error() string { return fmt.Sprintf("no answer from the speech worker within %s", e.after) }
+func (e errTimeout) Error() string {
+	return fmt.Sprintf("no answer from the speech worker within %s", e.after)
+}
 
 // Transcribe transcribes one staged WAV. The venv must already exist
 // (Service.EnsureReady).

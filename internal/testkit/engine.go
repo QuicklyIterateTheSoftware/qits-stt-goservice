@@ -1,8 +1,8 @@
 package testkit
 
 import (
-	"encoding/binary"
 	"encoding/base64"
+	"encoding/binary"
 	"os"
 	"path/filepath"
 	"regexp"

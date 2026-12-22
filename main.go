@@ -16,15 +16,15 @@ import (
 	"syscall"
 	"time"
 
-	"qits.wohlben.eu/qits-stt-goservice/internal/api"
-	"qits.wohlben.eu/qits-stt-goservice/internal/config"
-	"qits.wohlben.eu/qits-stt-goservice/internal/ingress"
-	"qits.wohlben.eu/qits-stt-goservice/internal/speech"
 	"qits.wohlben.eu/qits-integrations-golib/auth"
 	"qits.wohlben.eu/qits-integrations-golib/health"
 	"qits.wohlben.eu/qits-integrations-golib/telemetry"
 	"qits.wohlben.eu/qits-integrations-golib/tlscert"
 	"qits.wohlben.eu/qits-integrations-golib/tlsserve"
+	"qits.wohlben.eu/qits-stt-goservice/internal/api"
+	"qits.wohlben.eu/qits-stt-goservice/internal/config"
+	"qits.wohlben.eu/qits-stt-goservice/internal/ingress"
+	"qits.wohlben.eu/qits-stt-goservice/internal/speech"
 )
 
 // Publisher names this service in its logs.

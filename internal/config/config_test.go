@@ -73,12 +73,12 @@ func TestRefusals(t *testing.T) {
 	for name, c := range map[string]struct {
 		key, value, want string
 	}{
-		"no domain":     {"QITS_DOMAIN", "", "QITS_DOMAIN"},
-		"no client id":  {"QITS_RESOURCE_IDP_CLIENT_ID", "", "QITS_RESOURCE_IDP_CLIENT_ID"},
-		"no secret":     {"QITS_RESOURCE_IDP_CLIENT_SECRET", " ", "QITS_RESOURCE_IDP_CLIENT_SECRET"},
-		"warmup":        {"QITS_SPEECH_WARMUP_ON_START", "sometimes", "QITS_SPEECH_WARMUP_ON_START"},
-		"tls flag":      {"QITS_INGRESS_TLS_ENABLED", "maybe", "QITS_INGRESS_TLS_ENABLED"},
-		"cors flag":     {"QITS_INGRESS_CORS_ENABLED", "2", "QITS_INGRESS_CORS_ENABLED"},
+		"no domain":    {"QITS_DOMAIN", "", "QITS_DOMAIN"},
+		"no client id": {"QITS_RESOURCE_IDP_CLIENT_ID", "", "QITS_RESOURCE_IDP_CLIENT_ID"},
+		"no secret":    {"QITS_RESOURCE_IDP_CLIENT_SECRET", " ", "QITS_RESOURCE_IDP_CLIENT_SECRET"},
+		"warmup":       {"QITS_SPEECH_WARMUP_ON_START", "sometimes", "QITS_SPEECH_WARMUP_ON_START"},
+		"tls flag":     {"QITS_INGRESS_TLS_ENABLED", "maybe", "QITS_INGRESS_TLS_ENABLED"},
+		"cors flag":    {"QITS_INGRESS_CORS_ENABLED", "2", "QITS_INGRESS_CORS_ENABLED"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			required(t)

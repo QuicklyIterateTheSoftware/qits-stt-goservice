@@ -18,12 +18,12 @@ import (
 	"net/http"
 	"strings"
 
-	"qits.wohlben.eu/qits-stt-goservice/docs"
-	"qits.wohlben.eu/qits-stt-goservice/internal/apidocs"
-	"qits.wohlben.eu/qits-stt-goservice/internal/speech"
 	"qits.wohlben.eu/qits-integrations-golib/auth"
 	"qits.wohlben.eu/qits-integrations-golib/health"
 	"qits.wohlben.eu/qits-integrations-golib/httpx"
+	"qits.wohlben.eu/qits-stt-goservice/docs"
+	"qits.wohlben.eu/qits-stt-goservice/internal/apidocs"
+	"qits.wohlben.eu/qits-stt-goservice/internal/speech"
 )
 
 // RouteMux is satisfied by both *http.ServeMux and contracts.Mux without pulling CGO
