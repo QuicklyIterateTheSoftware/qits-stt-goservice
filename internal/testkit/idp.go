@@ -46,6 +46,7 @@ type Idp struct {
 	opaque   map[string]string // qits_tok_ -> JWT
 	sessions map[string][]string
 	calls    map[string]int
+	issued   map[string]bool
 }
 
 // NewIdp starts a fake idp for t.
@@ -64,6 +65,7 @@ func NewIdp(t testing.TB) *Idp {
 		opaque:   map[string]string{},
 		sessions: map[string][]string{LiveSession: {"qits:user"}},
 		calls:    map[string]int{},
+		issued:   map[string]bool{},
 	}
 	mux := http.NewServeMux()
 	srv := httptest.NewServer(mux)
@@ -99,8 +101,12 @@ func NewIdp(t testing.TB) *Idp {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
+		own := idp.mint(t, idp.key, auth.Audience, []string{auth.RoleSystem, "clients/" + ClientID}, map[string]any{"sub": ClientID})
+		idp.mu.Lock()
+		idp.issued[own] = true
+		idp.mu.Unlock()
 		writeJSON(w, map[string]any{
-			"access_token": idp.mint(t, idp.key, auth.Audience, []string{auth.RoleSystem, "clients/" + ClientID}, map[string]any{"sub": ClientID}),
+			"access_token": own,
 			"token_type":   "Bearer",
 			"expires_in":   3600,
 		})
@@ -176,6 +182,13 @@ func (i *Idp) Commission(t testing.TB, opaque string, roles ...string) {
 	i.mu.Lock()
 	i.opaque[opaque] = jwtStr
 	i.mu.Unlock()
+}
+
+// Own reports whether bearer is one the idp issued to the service's own client.
+func (i *Idp) Own(bearer string) bool {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return i.issued[strings.TrimPrefix(bearer, "Bearer ")]
 }
 
 // Calls is how often the idp answered kind ("discovery", "jwks", "token",
