@@ -1,0 +1,16 @@
+# What qits-egress relays for this application: nothing.
+#
+# A route here is a secret-injecting relay (qits-egress strips this service's bearer and injects a
+# credential it alone holds), and every route requires `secret` and `inject`. This service's only
+# outbound calls beyond the platform are credential-free downloads on the first transcription:
+#
+#   - PyPI (pypi.org, files.pythonhosted.org): `pip install onnx-asr[cpu,hub]` into the venv;
+#   - the Hugging Face hub (huggingface.co and the CDN its model downloads redirect to, e.g.
+#     cdn-lfs*.huggingface.co, cas-bridge.xethub.hf.co): the Parakeet and silero models.
+#
+# Like qits-stt-service, which carried no egress.yml, it reaches them directly by public name
+# (exposure: private, docker's gateway); none of them takes a platform secret, so there is no route
+# to declare. A deployment without that outbound path pre-seeds the speech volume instead
+# (README.md, "Operating it").
+version: 1
+routes: []

@@ -1,0 +1,30 @@
+# How this repository releases: the packaged go-service recipe (qits-ci-service
+# ci/src/main/resources/release-archetypes/go-service.yml). QA vets and tests every module and
+# builds the image; a release pushes the image with its SBOM. There is no sqlc code to check: this
+# service has no database.
+#
+# The Go service takes over the `stt` host and contracts from qits-stt-service (qits-4335);
+# `provider` stays qits-stt-service so a consumer pact written against the Java service is still
+# verified without renaming, and `application` stays qits-stt so the published golden masters
+# (eu.wohlben.qits:qits-stt-golden-masters, @qits/stt-golden-masters) keep their coordinates.
+#
+# No `userflows:` key: the Java service's story reports came from its JUnit user-story extension,
+# and no Go service publishes userflows yet. The stories still run (stories_test.go).
+archetype: go-service
+
+artifacts:
+  - { type: docker, name: qits/qits-stt-goservice, sbom: .sbom/sbom.json }
+  - { type: docs, name: "@apidocs/qits-stt", path: docs/openapi.yml }
+
+contracts:
+  application: qits-stt
+  provider: qits-stt-service
+  # golden-masters/ is recorded by internal/contracts TestGoldenMasters (QITS_GOLDEN_UPDATE=true
+  # rewrites the bodies; the index is the declaration).
+  golden-masters: { from: golden-masters/, packages: [maven, npm, go] }
+  # The pacts this service writes as a consumer, flat in `pacts/`: what the gate (auth.Validator,
+  # auth.Normalizer, auth.SessionGate) asks qits-idp-service, and the certificate fetch of
+  # tlscert.Holder (certificate_reload: memory). internal/contracts TestOwnPacts writes them.
+  pacts:
+    qits-idp-service: { packages: [maven] }
+    qits-certificates-service: { packages: [maven] }

@@ -1,0 +1,45 @@
+# How qits-deployments deploys qits-stt-goservice (qits-4335), replacing the Quarkus
+# qits-stt-service. No `application:` key: the application is derived from the repository,
+# qits-stt-goservice.
+
+# Its own host, stt.qits.<domain>: the SPAs call it cross-origin there, and the service's own gate
+# answers the CORS preflight.
+host: stt
+
+# Everything this service serves sits under /stt: the API, health, the API document.
+routes: /stt
+
+# On the encrypted qits-private overlay alone, served directly through the WireGuard tunnel and to
+# host containers. Safe because this service reads no database and no event stream; its outbound
+# calls (idp, certificates, observability, PyPI, Hugging Face) go out by public name.
+exposure: private
+
+# Pinned rather than derived from the application name, which would give /stt-goservice/....
+health_path: /stt/q/health/ready
+
+# The browsable API document: swagger-ui under the primary route.
+api-docs: /stt/q/swagger-ui
+
+# Direct ingress: the deployer hands over the platform certificate (QITS_TLS_CERT_FILE,
+# QITS_TLS_KEY_FILE, QITS_SERVED_HOSTS); the service serves TLS on 443 and gates 8080 and 443 itself.
+tls: wildcard
+ingress: direct
+# The service starts from the deployer's files, then tlscert fetches each new certificate from
+# qits-certificates and serves it from the next handshake on: no redeploy per certificate.
+certificate_reload: memory
+
+# THE SPEECH HOME (QITS_SPEECH_HOME=/data/speech, HF_HOME=/data/speech/huggingface, see
+# docker/Dockerfile): the venv (~183 MB of wheels) and the ~700 MB model cache, kept across a
+# recreate. A private volume is named `<application>-<name>`: qits-stt-goservice-data, a fresh one,
+# so the first transcription after the cutover pays the bootstrap once (README.md, "Operating it").
+volumes: private:data:/data
+
+# The Go binary itself is ~20-40 MiB; the resident python worker with Parakeet (int8) and silero
+# loaded is most of this. Raise it if the worker is OOM-killed (the request then fails 500 and the
+# next one respawns it).
+memory: 384m
+
+# This application's own qits-idp service client: the deployer injects QITS_RESOURCE_IDP_URL,
+# _CLIENT_ID and _CLIENT_SECRET. The gate introspects qits_tok_ values and session cookies with it,
+# and telemetry and the certificate fetch present its bearer.
+resources: idp:client
