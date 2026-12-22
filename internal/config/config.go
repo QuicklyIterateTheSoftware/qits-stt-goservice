@@ -22,7 +22,8 @@ type Config struct {
 	IngressCORS bool
 
 	// SpeechHome is where the venv, the worker script, the staging directory and (with
-	// the image's HF_HOME) the model cache live. Absolute.
+	// the image's HF_HOME) the model cache live. The image sets /opt/speech and builds the
+	// venv and the models into it at release; outside the image the lazy bootstrap fills it. Absolute.
 	SpeechHome string
 	// SpeechPython is the interpreter that creates the venv; it must have the venv
 	// module. Every later call goes through <home>/venv/bin/python.

@@ -232,7 +232,7 @@ func TestAFreshSpeechHomeIsBootstrappedOnce(t *testing.T) {
 	}
 	want := []string{
 		"python3 -m venv venv -> 0",
-		"pip install --quiet onnx-asr[cpu,hub] -> 0",
+		"pip install --quiet onnx-asr[cpu,hub]==0.13.0 -> 0",
 		testkit.Spawned(),
 		testkit.Transcribed(testkit.Text),
 		testkit.Transcribed(testkit.Text),

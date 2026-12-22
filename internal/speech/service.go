@@ -29,8 +29,9 @@ const (
 	MaxWAVBytes = 30 * 1024 * 1024
 	// BootstrapTimeout bounds each of the two bootstrap commands (venv, pip install).
 	BootstrapTimeout = 10 * time.Minute
-	// Package is what the bootstrap installs into the venv.
-	Package = "onnx-asr[cpu,hub]"
+	// Package is what the bootstrap installs into the venv: the same pin docker/Dockerfile builds
+	// into the image, so a new onnx-asr version changes both together.
+	Package = "onnx-asr[cpu,hub]==0.13.0"
 )
 
 // Transcriber is the resident worker as the service uses it.
@@ -41,8 +42,9 @@ type Transcriber interface {
 
 // Service is server-side speech-to-text with NVIDIA Parakeet (ONNX, CPU)
 // (TranscriptionService in the Java service). The venv is bootstrapped lazily, once,
-// under the speech home (python -m venv, then pip install onnx-asr[cpu,hub]); the
-// clips go to the resident Worker.
+// under the speech home (python -m venv, then pip install the pinned onnx-asr[cpu,hub]);
+// the image has it built already, so there the bootstrap finds the venv and does nothing.
+// The clips go to the resident Worker.
 type Service struct {
 	// Home is the speech home, an absolute path.
 	Home string

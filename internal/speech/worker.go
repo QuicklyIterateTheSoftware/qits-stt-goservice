@@ -20,7 +20,8 @@ import (
 
 const (
 	// StartTimeout covers a cold model download from the Hugging Face hub on the
-	// worker's first-ever start: the ready greeting has this long to arrive.
+	// worker's first-ever start outside the image (the image has the models built in): the
+	// ready greeting has this long to arrive.
 	StartTimeout = 10 * time.Minute
 	// TranscribeTimeout is the steady-state budget for one clip.
 	TranscribeTimeout = 2 * time.Minute

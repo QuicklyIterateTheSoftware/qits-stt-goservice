@@ -11,7 +11,7 @@ routes: /stt
 
 # On the encrypted qits-private overlay alone, served directly through the WireGuard tunnel and to
 # host containers. Safe because this service reads no database and no event stream; its outbound
-# calls (idp, certificates, observability, PyPI, Hugging Face) go out by public name.
+# calls (idp, certificates, observability) go out by public name.
 exposure: private
 
 # Pinned rather than derived from the application name, which would give /stt-goservice/....
@@ -28,11 +28,8 @@ ingress: direct
 # qits-certificates and serves it from the next handshake on: no redeploy per certificate.
 certificate_reload: memory
 
-# THE SPEECH HOME (QITS_SPEECH_HOME=/data/speech, HF_HOME=/data/speech/huggingface, see
-# docker/Dockerfile): the venv (~183 MB of wheels) and the ~700 MB model cache, kept across a
-# recreate. A private volume is named `<application>-<name>`: qits-stt-goservice-data, a fresh one,
-# so the first transcription after the cutover pays the bootstrap once (README.md, "Operating it").
-volumes: private:data:/data
+# The venv and the Parakeet models are in the image (built at release, see docker/Dockerfile), so
+# the service needs no volume and makes no download at runtime.
 
 # The Go binary itself is ~20-40 MiB; the resident python worker with Parakeet (int8) and silero
 # loaded is most of this. Raise it if the worker is OOM-killed (the request then fails 500 and the

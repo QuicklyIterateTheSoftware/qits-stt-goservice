@@ -79,7 +79,7 @@ func TestBootstrapsTheVenvAndStagesTheAudioForTheWorker(t *testing.T) {
 	// No venv exists in the temp home, so it bootstraps (venv + pip) before transcribing.
 	want := [][]string{
 		{"python3", "-m", "venv", filepath.Join(s.Home, "venv")},
-		{filepath.Join(s.Home, "venv", "bin", "pip"), "install", "--quiet", "onnx-asr[cpu,hub]"},
+		{filepath.Join(s.Home, "venv", "bin", "pip"), "install", "--quiet", "onnx-asr[cpu,hub]==0.13.0"},
 	}
 	if len(executor.commands) != 2 || strings.Join(executor.commands[0], " ") != strings.Join(want[0], " ") ||
 		strings.Join(executor.commands[1], " ") != strings.Join(want[1], " ") {

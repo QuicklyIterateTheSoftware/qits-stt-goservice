@@ -17,7 +17,14 @@
 - **No test creates a venv, runs pip or downloads a model.** The engine is `internal/testkit`'s
   `/bin/sh` stand-in at `<home>/venv/bin/python`, recording every call into
   `<home>/engine/results.log`; the host interpreter is a stand-in that refuses (or, for the
-  fresh-volume story, builds a stand-in venv). Assert on that recording, not on log lines.
+  fresh-home story, builds a stand-in venv). Assert on that recording, not on log lines.
+- **The venv and the models are built into the image at release, never downloaded at runtime.**
+  `docker/Dockerfile` creates `/opt/speech/venv`, installs `onnx-asr[cpu,hub]==0.13.0`, loads both
+  models once (the build fails unless the worker prints `{"ready": true}`), then sets
+  `HF_HUB_OFFLINE=1`. The release build needs PyPI and huggingface.co; the container needs neither
+  and has no volume. A new onnx-asr version is a change of the pin in the Dockerfile and
+  `speech.Package` together. The lazy bootstrap stays for runs outside the image. Follow-up
+  qits-4723: PyPI and Hugging Face pull-through caches in qits-artifacts.
 - **python3.12, not python3**, in the image: ubi9's python3 is 3.9 and onnx-asr does not publish
   for it. `QITS_SPEECH_PYTHON` only creates the venv; every later call goes through
   `<home>/venv/bin/python`, so changing it after a venv exists changes nothing.
