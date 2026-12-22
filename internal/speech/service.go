@@ -23,15 +23,28 @@ import (
 //go:embed transcribe_worker.py
 var WorkerScript []byte
 
+// HomeScript is speech-home.sh, the one place a speech home is prepared: docker/Dockerfile runs
+// it at release and EnsureReady runs it lazily. It holds the onnx-asr and model pins. Written to
+// <home>/speech-home.sh on every bootstrap check.
+//
+//go:embed speech-home.sh
+var HomeScript []byte
+
+// CheckClip is the known clip speech-home.sh transcribes to prove a home: whisper.cpp's
+// MIT-licensed samples/jfk.wav (16 kHz mono, 11 s), JFK's public-domain 1961 inaugural address,
+// "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for
+// your country". Written to <home>/check.wav on every bootstrap check.
+//
+//go:embed check.wav
+var CheckClip []byte
+
 const (
 	// MaxWAVBytes is ~30 MB, about 16 minutes of 16 kHz mono 16-bit WAV: far beyond
 	// any spoken task description.
 	MaxWAVBytes = 30 * 1024 * 1024
-	// BootstrapTimeout bounds each of the two bootstrap commands (venv, pip install).
-	BootstrapTimeout = 10 * time.Minute
-	// Package is what the bootstrap installs into the venv: the same pin docker/Dockerfile builds
-	// into the image, so a new onnx-asr version changes both together.
-	Package = "onnx-asr[cpu,hub]==0.13.0"
+	// BootstrapTimeout bounds the one bootstrap command (speech-home.sh): a venv, a pip install,
+	// ~620 MB of models and a check transcription.
+	BootstrapTimeout = 20 * time.Minute
 )
 
 // Transcriber is the resident worker as the service uses it.
@@ -41,9 +54,9 @@ type Transcriber interface {
 }
 
 // Service is server-side speech-to-text with NVIDIA Parakeet (ONNX, CPU)
-// (TranscriptionService in the Java service). The venv is bootstrapped lazily, once,
-// under the speech home (python -m venv, then pip install the pinned onnx-asr[cpu,hub]);
-// the image has it built already, so there the bootstrap finds the venv and does nothing.
+// (TranscriptionService in the Java service). The speech home is bootstrapped lazily, once,
+// by speech-home.sh (the venv, the pinned onnx-asr and models, a check transcription); the
+// image ran the same script at release, so there the bootstrap finds the venv and does nothing.
 // The clips go to the resident Worker.
 type Service struct {
 	// Home is the speech home, an absolute path.
@@ -89,28 +102,42 @@ func (s *Service) Transcribe(wav []byte) (string, error) {
 	return s.Worker.Transcribe(staged)
 }
 
-// EnsureReady writes the worker script into the speech home and bootstraps the venv
-// if <home>/venv/bin/python does not exist yet. A failed command fails the request
-// with the tail of its stderr.
+// EnsureReady writes the worker script, speech-home.sh and the check clip into the speech
+// home and, if <home>/venv/bin/python does not exist yet, runs speech-home.sh to prepare it.
+// A failed bootstrap fails the request with the tail of its stderr.
 func (s *Service) EnsureReady() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.writeWorkerScript(); err != nil {
-		return internal("Failed to prepare speech home %s: %s", s.Home, err.Error())
+	for _, f := range []struct {
+		name string
+		data []byte
+	}{{"transcribe_worker.py", WorkerScript}, {"speech-home.sh", HomeScript}, {"check.wav", CheckClip}} {
+		if err := s.writeHomeFile(f.name, f.data); err != nil {
+			return internal("Failed to prepare speech home %s: %s", s.Home, err.Error())
+		}
 	}
-	if _, err := os.Stat(filepath.Join(s.Home, "venv", "bin", "python")); err == nil {
+	venv := filepath.Join(s.Home, "venv")
+	if _, err := os.Stat(filepath.Join(venv, "bin", "python")); err == nil {
 		return nil
 	}
-	s.log().Info(fmt.Sprintf("Bootstrapping speech venv under %s (one-time)…", s.Home))
-	if err := s.run([]string{s.Python, "-m", "venv", filepath.Join(s.Home, "venv")},
-		"create the speech venv (is python3 with the venv module installed?)"); err != nil {
-		return err
+	s.log().Info(fmt.Sprintf("Bootstrapping speech home %s (one-time)…", s.Home))
+	result := s.Executor.Exec([]string{"sh", filepath.Join(s.Home, "speech-home.sh"), s.Python, s.Home},
+		s.Home, BootstrapTimeout)
+	var failure error
+	switch {
+	case result.Err != nil:
+		failure = internal("Failed to bootstrap the speech home: %s", result.Err.Error())
+	case result.TimedOut || result.ExitCode != 0:
+		failure = internal("Failed to bootstrap the speech home: %s", tail(result.Stderr))
 	}
-	if err := s.run([]string{filepath.Join(s.Home, "venv", "bin", "pip"), "install", "--quiet", Package},
-		"install onnx-asr into the speech venv"); err != nil {
-		return err
+	if failure != nil {
+		// The script removes the venv itself on failure; a killed one (a timeout) could not.
+		if err := os.RemoveAll(venv); err != nil {
+			s.log().Warn("Failed to remove the unfinished speech venv", "path", venv, "error", err)
+		}
+		return failure
 	}
-	s.log().Info("Speech venv ready.")
+	s.log().Info("Speech home ready.")
 	return nil
 }
 
@@ -126,18 +153,18 @@ func (s *Service) Warmup() {
 	}
 }
 
-// writeWorkerScript replaces <home>/transcribe_worker.py, by a rename, so a worker
-// spawned meanwhile never reads half a script.
-func (s *Service) writeWorkerScript() error {
+// writeHomeFile replaces <home>/<name>, by a rename, so a worker or bootstrap started
+// meanwhile never reads half a file.
+func (s *Service) writeHomeFile(name string, data []byte) error {
 	if err := os.MkdirAll(s.Home, 0o755); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(s.Home, ".transcribe_worker-*.py")
+	tmp, err := os.CreateTemp(s.Home, "."+name+"-*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(tmp.Name())
-	if _, err := tmp.Write(WorkerScript); err != nil {
+	if _, err := tmp.Write(data); err != nil {
 		tmp.Close()
 		return err
 	}
@@ -148,18 +175,7 @@ func (s *Service) writeWorkerScript() error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), filepath.Join(s.Home, "transcribe_worker.py"))
-}
-
-func (s *Service) run(command []string, description string) error {
-	result := s.Executor.Exec(command, s.Home, BootstrapTimeout)
-	if result.Err != nil {
-		return internal("Failed to %s: %s", description, result.Err.Error())
-	}
-	if result.TimedOut || result.ExitCode != 0 {
-		return internal("Failed to %s: %s", description, tail(result.Stderr))
-	}
-	return nil
+	return os.Rename(tmp.Name(), filepath.Join(s.Home, name))
 }
 
 func (s *Service) log() *slog.Logger {

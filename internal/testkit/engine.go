@@ -22,6 +22,9 @@ const (
 	EngineNoise = "UserWarning: onnxruntime is falling back to CPU"
 	// NoPython is the refusing host interpreter's last words on stderr.
 	NoPython = "there is no python on this host"
+	// CheckTranscript is what the engine transcribes speech-home.sh's check clip to: the words
+	// the real Parakeet hears in check.wav, which the script requires.
+	CheckTranscript = "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country."
 )
 
 // The armed faults and how long they stay armed.
@@ -61,6 +64,19 @@ func Transcribed(answer string) string { return Transcribe + " -> " + answer }
 // VenvAttempted is the label of the refusing host interpreter's one call.
 func VenvAttempted() string { return "python3 -m venv venv -> 1" }
 
+// Bootstrapped are the labels of a passing speech-home.sh run against the building host
+// interpreter: the venv, the pip install, the model fetch (the engine does nothing with -c),
+// and the check, one spawn of the engine handed check.wav and then EOF.
+func Bootstrapped() []string {
+	return []string{
+		"python3 -m venv venv -> 0",
+		"pip install --quiet --no-cache-dir onnx-asr[cpu,hub]==0.13.0 -> 0",
+		"fetch -> 0",
+		Spawned(),
+		"check check.wav -> " + Text,
+	}
+}
+
 // EngineOptions say how a speech home is staged.
 type EngineOptions struct {
 	// Transcript is what the engine answers; testkit.Transcript when empty.
@@ -88,7 +104,8 @@ func StageEngine(t testing.TB, o EngineOptions) *Engine {
 		o.Transcript = Transcript
 	}
 	e := &Engine{Home: filepath.Join(t.TempDir(), "speech")}
-	engine := strings.NewReplacer("@TRANSCRIPT@", o.Transcript, "@ERROR@", EngineError, "@NOISE@", EngineNoise).Replace(engineScript)
+	engine := strings.NewReplacer("@TRANSCRIPT@", o.Transcript, "@CHECK@", CheckTranscript,
+		"@ERROR@", EngineError, "@NOISE@", EngineNoise).Replace(engineScript)
 	write(t, filepath.Join(e.Home, "engine", "python.template"), engine)
 	write(t, filepath.Join(e.Home, "engine", "pip.template"), pipScript)
 	if !o.Unseeded {
@@ -133,10 +150,11 @@ func (e *Engine) Disarm(t testing.TB) {
 
 // Unseed moves the resident engine out of the way: the home is then one a deployment
 // with a fresh volume starts with. A rename, so a running worker (a shell reading its
-// script through an open descriptor) is undisturbed.
+// script through an open descriptor) is undisturbed, and out of the venv, which a failed
+// bootstrap removes.
 func (e *Engine) Unseed(t testing.TB) {
 	t.Helper()
-	if err := os.Rename(e.ResidentPython(), e.ResidentPython()+".parked"); err != nil {
+	if err := os.Rename(e.ResidentPython(), e.parked()); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -144,13 +162,18 @@ func (e *Engine) Unseed(t testing.TB) {
 // Reseed puts it back; idempotent.
 func (e *Engine) Reseed(t testing.TB) {
 	t.Helper()
-	if _, err := os.Stat(e.ResidentPython() + ".parked"); err != nil {
+	if _, err := os.Stat(e.parked()); err != nil {
 		return
 	}
-	if err := os.Rename(e.ResidentPython()+".parked", e.ResidentPython()); err != nil {
+	if err := os.MkdirAll(filepath.Dir(e.ResidentPython()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(e.parked(), e.ResidentPython()); err != nil {
 		t.Fatal(err)
 	}
 }
+
+func (e *Engine) parked() string { return filepath.Join(e.Home, "engine", "python.parked") }
 
 // Mark is how many calls are recorded so far: a test's starting line.
 func (e *Engine) Mark() int { return len(e.recorded()) }
@@ -219,8 +242,8 @@ func (e *Engine) summarize(fields []string) string {
 	switch argv[0] {
 	case "spawn":
 		return "spawn venv/bin/python " + e.relativize(argv[1])
-	case "transcribe":
-		return "transcribe " + e.relativize(argv[1])
+	case "transcribe", "check":
+		return argv[0] + " " + e.relativize(argv[1])
 	}
 	return argv[0]
 }
@@ -291,7 +314,8 @@ func Clip() string { return base64.StdEncoding.EncodeToString(WAV(16_000, 4000))
 
 // engineScript is the resident worker's stand-in. It derives the home from $0, records
 // every call, answers {"ready": true} once and then one JSON line per WAV path, unless
-// a fault is armed.
+// a fault is armed. Asked with -c (speech-home.sh's model fetch) it records and does
+// nothing; handed <home>/check.wav (the script's check) it answers CheckTranscript.
 const engineScript = `#!/bin/sh
 # A stand-in for the resident Parakeet worker (transcribe_worker.py), staged by
 # qits-stt-goservice's tests. It loads no model and needs no python: one greeting line,
@@ -309,6 +333,12 @@ record() {
   for field in "$@"; do line="$line$tab$field"; done
   printf '%s\n' "$line" >> "$dir/results.log"
 }
+
+# The model fetch: nothing to fetch, no network.
+if [ "$1" = "-c" ]; then
+  record 0 fetch
+  exit 0
+fi
 
 # A long-lived child records once, at spawn, with "running" where an exit code would go.
 record running spawn "$1"
@@ -332,6 +362,11 @@ while IFS= read -r wav; do
   [ -n "$wav" ] || continue
   bytes=$(wc -c < "$wav" 2>/dev/null || echo 0)
   bytes=$(echo "$bytes" | tr -d ' ')
+  if [ "$wav" = "$home/check.wav" ]; then
+    record text check "$wav" "$bytes"
+    echo '{"text": "@CHECK@"}'
+    continue
+  fi
   case "$(mode)" in
     garbage) record "not json" transcribe "$wav" "$bytes"; echo '@NOISE@' ;;
     error) record error transcribe "$wav" "$bytes"; echo '{"error": "@ERROR@"}' ;;

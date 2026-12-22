@@ -69,6 +69,9 @@ func environment(t *testing.T, o testkit.EngineOptions) (*testkit.Idp, *testkit.
 	} {
 		t.Setenv(k, v)
 	}
+	// The model cache is the speech home's own (<home>/huggingface), whatever the host has.
+	t.Setenv("HF_HOME", "")
+	os.Unsetenv("HF_HOME")
 	return idp, engine
 }
 

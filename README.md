@@ -19,15 +19,22 @@ It is host-side and not workspace-scoped:
   a python run per request would make live-ish transcription impossible; one worker stays up and
   requests stream over its pipes: one WAV path in, one JSON line out (`{"ready": true}` once, then
   `{"text": …}` or `{"error": …}`).
-- `speech.Service` **bootstraps that venv** lazily and once: `<python> -m venv <home>/venv`, then
-  `<home>/venv/bin/pip install --quiet onnx-asr[cpu,hub]==0.13.0`, then a ~700 MB model pull from the
-  Hugging Face hub when the worker first starts. That is the path for runs outside the image: the
-  image has the venv and the models built in at release (see "Operating it"), so there the
-  bootstrap finds the venv and does nothing.
+- `speech.Service` **bootstraps the speech home** lazily and once, when `<home>/venv/bin/python` is
+  missing, by running `sh <home>/speech-home.sh <python> <home>`. `internal/speech/speech-home.sh` is
+  the ONE place a speech home is prepared, used by the image build and by this lazy path alike: the
+  venv, `onnx-asr[cpu,hub]==0.13.0`, the Parakeet and silero models (~620 MB) at pinned hub
+  revisions, and a check that the worker transcribes a known clip. The image ran it at release (see
+  "Operating it"), so there the bootstrap finds the venv and does nothing.
 
 `internal/speech/transcribe_worker.py` is the Java service's script byte for byte (owner ruling:
-Parakeet unchanged). It is embedded in the binary and rewritten to `<home>/transcribe_worker.py` on
-every bootstrap check, so a script change deploys with the binary.
+Parakeet unchanged). It, `speech-home.sh` and the check clip `check.wav` are embedded in the binary
+and rewritten into `<home>` on every bootstrap check, so a change to any of them deploys with the
+binary. The worker is always spawned with `HF_HUB_OFFLINE=1` (and `HF_HOME=<home>/huggingface`
+unless `HF_HOME` is set): the home is prepared, so it never needs the hub.
+
+`internal/speech/check.wav` is whisper.cpp's `samples/jfk.wav` (MIT-licensed; 16 kHz mono, 11 s):
+JFK's public-domain 1961 inaugural address, "And so, my fellow Americans, ask not what your country
+can do for you, ask what you can do for your country".
 
 ## Layout
 
@@ -64,7 +71,7 @@ swagger-ui `/stt/q/swagger-ui` open with a bearer or a signed-in browser's sessi
 | `QITS_SPEECH_HOME` | `$HOME/.qits/speech` (`data/speech` without a home) | the venv, the worker script, `tmp/` staging; the image sets `/opt/speech` |
 | `QITS_SPEECH_PYTHON` | `python3` | the interpreter that creates the venv; the image sets `python3.12` |
 | `QITS_SPEECH_WARMUP_ON_START` | `false` | bootstrap and spawn the worker at start, in the background |
-| `HF_HOME` | huggingface_hub's | the model cache; the image sets `/opt/speech/huggingface`, with `HF_HUB_OFFLINE=1` |
+| `HF_HOME` | `<home>/huggingface` | the model cache; the image sets `/opt/speech/huggingface`. The worker always runs with `HF_HUB_OFFLINE=1` |
 
 Plus the platform's: `QITS_DOMAIN`, `QITS_RESOURCE_IDP_*`, `QITS_TLS_*`, `QITS_SERVED_HOSTS`,
 `QITS_HTTP_ADDR` (`:8080`), `QITS_HTTPS_ADDR` (`:443`), `QITS_INGRESS_TLS_ENABLED`,
@@ -73,14 +80,16 @@ Plus the platform's: `QITS_DOMAIN`, `QITS_RESOURCE_IDP_*`, `QITS_TLS_*`, `QITS_S
 ## Operating it
 
 The venv and the Parakeet models are built into the image at release (`docker/Dockerfile`): the
-speech home is `/opt/speech`, not a volume, and the service declares none. The build creates the
-venv, installs `onnx-asr[cpu,hub]==0.13.0`, then runs the worker once with stdin at EOF, which
-downloads and loads both models and must print `{"ready": true}`, so a build whose models do not
-load fails at release rather than on a first request. `HF_HUB_OFFLINE=1` is set after that step, so
-the running worker never contacts the hub. The first request therefore pays only the model load into
-memory (seconds), not a download. The worker keeps 10 minutes to greet and each bootstrap command 10
-minutes, for the runs outside the image that still bootstrap lazily; steady-state transcription has
-2 minutes per clip.
+speech home is `/opt/speech`, not a volume, and the service declares none. The build runs
+`speech-home.sh python3.12 /opt/speech`: it creates the venv, installs `onnx-asr[cpu,hub]==0.13.0`,
+fetches both models at their pins, then runs the worker offline, hands it `check.wav` and requires
+exactly `{"ready": true}` and a `{"text": …}` containing "ask not what your country can do for you".
+So a build whose models do not load, or load and transcribe wrongly, fails at release rather than on
+a first request; on any failure the script removes `<home>/venv`, so a lazy bootstrap is retried by
+the next request instead of skipped. The running worker never contacts the hub. The first request
+therefore pays only the model load into memory (seconds), not a download. The worker keeps 10
+minutes to greet and the bootstrap 20 minutes, for the runs outside the image that still bootstrap
+lazily; steady-state transcription has 2 minutes per clip.
 
 Requests are serialized: the worker is single-threaded. A dead or wedged worker is killed and
 respawned once per request before the call gives up with a 500. A clip the worker answers with
@@ -93,16 +102,16 @@ The release build needs PyPI (`pypi.org`, `files.pythonhosted.org`) and `hugging
 download CDN); the container needs neither, so the repository carries no `.config/qits/egress.yml`
 (as qits-stt-service carried none). This is a deliberate change from the Java qits-stt-service, which
 downloaded on the first request into a volume; its reason, that a volume shadows the image path, no
-longer applies. A new onnx-asr version is a change of the pin in `docker/Dockerfile` and in
-`speech.Package` (`internal/speech/service.go`) together.
+longer applies. A new onnx-asr version is a change of the one pin at the top of
+`internal/speech/speech-home.sh`.
 
 **The model revisions are pinned too, and must stay pinned.** The hub repositories move: from
 2026-12-17 on, the int8 files of `istupakov/parakeet-tdt-0.6b-v2-onnx` transcribe every clip to an
 empty string (measured 2026-12-22; only the model revision mattered, not onnx-asr, onnxruntime or
-numpy). The Dockerfile fetches Parakeet at `adf8a747` and silero at `b3e3ee3c`, points each cache's
-`refs/main` at its pin (the unchanged worker asks for `main`), and proves the pair offline. Moving a
-pin means transcribing a real clip with it first; `{"ready": true}` alone does not show that the
-text is right.
+numpy). `speech-home.sh` fetches Parakeet at `adf8a747` and silero at `b3e3ee3c`, points each
+cache's `refs/main` at its pin (the unchanged worker asks for `main`), and proves the pair offline by
+transcribing the known clip, because `{"ready": true}` alone does not show that the text is right.
+Moving a pin is a change of that script, and its check is what vets it.
 
 Memory: the worker holds about 0.95 GiB after `ready` and peaked at 1.2 GiB on a 16-minute clip, so
 `memory: 1536m` in `deployments.yml`, which carries the numbers. Follow-up qits-4723 puts PyPI and Hugging

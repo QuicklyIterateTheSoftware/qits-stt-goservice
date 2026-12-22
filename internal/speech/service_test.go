@@ -76,19 +76,13 @@ func TestBootstrapsTheVenvAndStagesTheAudioForTheWorker(t *testing.T) {
 	if text != "hello world" {
 		t.Fatalf("text %q", text)
 	}
-	// No venv exists in the temp home, so it bootstraps (venv + pip) before transcribing.
-	want := [][]string{
-		{"python3", "-m", "venv", filepath.Join(s.Home, "venv")},
-		{filepath.Join(s.Home, "venv", "bin", "pip"), "install", "--quiet", "onnx-asr[cpu,hub]==0.13.0"},
+	// No venv exists in the temp home, so it bootstraps (the one script) before transcribing.
+	want := []string{"sh", filepath.Join(s.Home, "speech-home.sh"), "python3", s.Home}
+	if len(executor.commands) != 1 || strings.Join(executor.commands[0], "\x00") != strings.Join(want, "\x00") {
+		t.Fatalf("commands %q, want only %q", executor.commands, want)
 	}
-	if len(executor.commands) != 2 || strings.Join(executor.commands[0], " ") != strings.Join(want[0], " ") ||
-		strings.Join(executor.commands[1], " ") != strings.Join(want[1], " ") {
-		t.Fatalf("commands %q, want %q", executor.commands, want)
-	}
-	for i := range executor.commands {
-		if executor.dirs[i] != s.Home || executor.timeouts[i] != 10*time.Minute {
-			t.Fatalf("command %d ran in %q with %s", i, executor.dirs[i], executor.timeouts[i])
-		}
+	if executor.dirs[0] != s.Home || executor.timeouts[0] != 20*time.Minute {
+		t.Fatalf("the bootstrap ran in %q with %s", executor.dirs[0], executor.timeouts[0])
 	}
 	// The worker received the staged bytes; the temp file is cleaned up afterwards.
 	if !bytes.Equal(worker.lastWAVBytes, []byte{1, 2, 3}) {
@@ -105,46 +99,75 @@ func TestBootstrapsTheVenvAndStagesTheAudioForTheWorker(t *testing.T) {
 	}
 }
 
+// buildsTheVenv is a bootstrap that leaves <home>/venv/bin/python behind, as the real
+// script does on success.
+func buildsTheVenv(command []string) {
+	home := command[3]
+	_ = os.MkdirAll(filepath.Join(home, "venv", "bin"), 0o755)
+	_ = os.WriteFile(filepath.Join(home, "venv", "bin", "python"), nil, 0o755)
+}
+
 func TestAnExistingVenvIsNotBootstrappedAgain(t *testing.T) {
 	s, executor, _ := newService(t)
-	executor.after = func(command []string) {
-		if len(command) > 2 && command[1] == "-m" {
-			_ = os.MkdirAll(filepath.Join(command[3], "bin"), 0o755)
-			_ = os.WriteFile(filepath.Join(command[3], "bin", "python"), nil, 0o755)
-		}
-	}
+	executor.after = buildsTheVenv
 	for range 3 {
 		if _, err := s.Transcribe([]byte{1}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if len(executor.commands) != 2 {
-		t.Fatalf("bootstrapped %d commands over three requests, want the one venv + pip", len(executor.commands))
+	if len(executor.commands) != 1 {
+		t.Fatalf("bootstrapped %d commands over three requests, want the one script", len(executor.commands))
 	}
 }
 
-func TestMaterializesTheWorkerScriptIntoTheSpeechHome(t *testing.T) {
-	s, _, _ := newService(t)
+func TestMaterializesTheWorkerScriptTheHomeScriptAndTheCheckClipIntoTheSpeechHome(t *testing.T) {
+	s, executor, _ := newService(t)
+	executor.after = buildsTheVenv
+	files := map[string][]byte{"transcribe_worker.py": WorkerScript, "speech-home.sh": HomeScript, "check.wav": CheckClip}
 	if _, err := s.Transcribe([]byte{1}); err != nil {
 		t.Fatal(err)
 	}
-	script := filepath.Join(s.Home, "transcribe_worker.py")
-	got, err := os.ReadFile(script)
-	if err != nil {
-		t.Fatalf("worker script should be written to %s: %v", script, err)
-	}
-	if !bytes.Equal(got, WorkerScript) {
-		t.Fatal("the materialized script is not the embedded one")
-	}
-	// Rewritten on every bootstrap check: a stale or edited script does not survive.
-	if err := os.WriteFile(script, []byte("print('stale')\n"), 0o644); err != nil {
-		t.Fatal(err)
+	for name, want := range files {
+		got, err := os.ReadFile(filepath.Join(s.Home, name))
+		if err != nil {
+			t.Fatalf("%s should be written into the speech home: %v", name, err)
+		}
+		if !bytes.Equal(got, want) {
+			t.Fatalf("the materialized %s is not the embedded one", name)
+		}
+		// Rewritten on every bootstrap check, even with the venv in place: a stale or edited
+		// file does not survive.
+		if err := os.WriteFile(filepath.Join(s.Home, name), []byte("stale\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if _, err := s.Transcribe([]byte{1}); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := os.ReadFile(script); !bytes.Equal(got, WorkerScript) {
-		t.Fatal("the stale script was not replaced")
+	for name, want := range files {
+		if got, _ := os.ReadFile(filepath.Join(s.Home, name)); !bytes.Equal(got, want) {
+			t.Fatalf("the stale %s was not replaced", name)
+		}
+	}
+	if len(executor.commands) != 1 {
+		t.Fatalf("%d bootstraps", len(executor.commands))
+	}
+	// No temporary file is left beside them.
+	entries, _ := os.ReadDir(s.Home)
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".") {
+			t.Fatalf("left behind %s", e.Name())
+		}
+	}
+}
+
+// The embedded clip is the 16 kHz mono PCM WAV speech-home.sh transcribes.
+func TestTheCheckClipIsA16kHzMonoWAV(t *testing.T) {
+	if len(CheckClip) < 44 || string(CheckClip[0:4]) != "RIFF" || string(CheckClip[8:12]) != "WAVE" {
+		t.Fatal("check.wav is no RIFF/WAVE file")
+	}
+	if channels, rate := int(CheckClip[22])|int(CheckClip[23])<<8, int(CheckClip[24])|int(CheckClip[25])<<8|int(CheckClip[26])<<16; channels != 1 || rate != 16000 {
+		t.Fatalf("check.wav has %d channels at %d Hz", channels, rate)
 	}
 }
 
@@ -194,34 +217,47 @@ func TestWorkerFailurePropagatesAsAServerError(t *testing.T) {
 	}
 }
 
-func TestAFailedVenvCommandFailsTheRequestWithItsStderrTail(t *testing.T) {
+func TestAFailedBootstrapFailsTheRequestWithItsStderrTail(t *testing.T) {
 	s, executor, worker := newService(t)
-	executor.next = Result{ExitCode: 1, Stderr: strings.Repeat("x", 600) + "no module named venv\n"}
+	executor.next = Result{ExitCode: 1, Stderr: strings.Repeat("x", 600) + "speech-home: the check failed\n"}
 	_, err := s.Transcribe([]byte{1})
-	want := "Failed to create the speech venv (is python3 with the venv module installed?): " +
-		strings.Repeat("x", 500-len("no module named venv")) + "no module named venv"
+	want := "Failed to bootstrap the speech home: " +
+		strings.Repeat("x", 500-len("speech-home: the check failed")) + "speech-home: the check failed"
 	assertError(t, err, http.StatusInternalServerError, want)
 	if len(executor.commands) != 1 || worker.lastWAV != "" {
-		t.Fatal("pip and the worker must not run after a failed venv")
+		t.Fatal("the worker must not run after a failed bootstrap")
+	}
+	// The next request tries again.
+	_, err = s.Transcribe([]byte{1})
+	assertError(t, err, http.StatusInternalServerError, want)
+	if len(executor.commands) != 2 {
+		t.Fatalf("%d bootstraps, want a retry", len(executor.commands))
 	}
 }
 
-func TestAFailedPipInstallFailsTheRequest(t *testing.T) {
+// A bootstrap killed on its timeout cannot clean up after itself: the service removes the
+// half-built venv, so the next request does not find a venv/bin/python and skip the check.
+func TestATimedOutBootstrapFailsTheRequestAndLeavesNoVenv(t *testing.T) {
 	s, executor, _ := newService(t)
-	executor.after = func(command []string) {
-		if command[1] == "install" {
-			executor.next = Result{ExitCode: 1, Stderr: "  could not reach pypi  "}
-		}
-	}
-	_, err := s.Transcribe([]byte{1})
-	assertError(t, err, http.StatusInternalServerError, "Failed to install onnx-asr into the speech venv: could not reach pypi")
-}
-
-func TestATimedOutBootstrapFailsTheRequest(t *testing.T) {
-	s, executor, _ := newService(t)
+	executor.after = buildsTheVenv
 	executor.next = Result{ExitCode: -1, TimedOut: true, Stderr: "slow"}
 	_, err := s.Transcribe([]byte{1})
-	assertError(t, err, http.StatusInternalServerError, "Failed to create the speech venv (is python3 with the venv module installed?): slow")
+	assertError(t, err, http.StatusInternalServerError, "Failed to bootstrap the speech home: slow")
+	if _, err := os.Stat(filepath.Join(s.Home, "venv")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the unfinished venv is still there: %v", err)
+	}
+	for _, name := range []string{"transcribe_worker.py", "speech-home.sh", "check.wav"} {
+		if _, err := os.Stat(filepath.Join(s.Home, name)); err != nil {
+			t.Fatalf("%s went with the venv: %v", name, err)
+		}
+	}
+}
+
+func TestABootstrapThatCannotStartFailsTheRequest(t *testing.T) {
+	s, executor, _ := newService(t)
+	executor.next = Result{ExitCode: -1, Err: errors.New("exec: \"sh\": executable file not found in $PATH")}
+	_, err := s.Transcribe([]byte{1})
+	assertError(t, err, http.StatusInternalServerError, `Failed to bootstrap the speech home: exec: "sh": executable file not found in $PATH`)
 }
 
 func TestAnInterpreterThatDoesNotExistFailsTheRequest(t *testing.T) {
@@ -231,7 +267,8 @@ func TestAnInterpreterThatDoesNotExistFailsTheRequest(t *testing.T) {
 	_, err := s.Transcribe([]byte{1})
 	var domain *Error
 	if !errors.As(err, &domain) || domain.Status != http.StatusInternalServerError ||
-		!strings.HasPrefix(domain.Message, "Failed to create the speech venv (is python3 with the venv module installed?): ") {
+		!strings.HasPrefix(domain.Message, "Failed to bootstrap the speech home: ") ||
+		!strings.Contains(domain.Message, "no-such-python") {
 		t.Fatalf("error %v", err)
 	}
 }
@@ -239,7 +276,7 @@ func TestAnInterpreterThatDoesNotExistFailsTheRequest(t *testing.T) {
 func TestWarmupBootstrapsAndSpawns(t *testing.T) {
 	s, executor, worker := newService(t)
 	s.Warmup()
-	if len(executor.commands) != 2 || worker.spawned != 1 {
+	if len(executor.commands) != 1 || worker.spawned != 1 {
 		t.Fatalf("commands %d, spawned %d", len(executor.commands), worker.spawned)
 	}
 	// A failed bootstrap is logged, and the worker is not spawned.
@@ -256,10 +293,7 @@ func TestConcurrentFirstRequestsBootstrapOnce(t *testing.T) {
 	s, executor, _ := newService(t)
 	executor.after = func(command []string) {
 		time.Sleep(20 * time.Millisecond)
-		if command[1] == "-m" {
-			_ = os.MkdirAll(filepath.Join(command[3], "bin"), 0o755)
-			_ = os.WriteFile(filepath.Join(command[3], "bin", "python"), nil, 0o755)
-		}
+		buildsTheVenv(command)
 	}
 	var wg sync.WaitGroup
 	for range 4 {
@@ -270,8 +304,8 @@ func TestConcurrentFirstRequestsBootstrapOnce(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	if len(executor.commands) != 2 {
-		t.Fatalf("%d bootstrap commands, want 2", len(executor.commands))
+	if len(executor.commands) != 1 {
+		t.Fatalf("%d bootstrap commands, want 1", len(executor.commands))
 	}
 }
 

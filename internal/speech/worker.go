@@ -19,9 +19,8 @@ import (
 )
 
 const (
-	// StartTimeout covers a cold model download from the Hugging Face hub on the
-	// worker's first-ever start outside the image (the image has the models built in): the
-	// ready greeting has this long to arrive.
+	// StartTimeout is how long the ready greeting has to arrive: the model load into memory.
+	// The worker runs offline on a home speech-home.sh prepared, so it never downloads.
 	StartTimeout = 10 * time.Minute
 	// TranscribeTimeout is the steady-state budget for one clip.
 	TranscribeTimeout = 2 * time.Minute
@@ -129,7 +128,7 @@ func (w *Worker) ensureLocked() error {
 	python := filepath.Join(home, "venv", "bin", "python")
 	script := filepath.Join(home, "transcribe_worker.py")
 	w.log().Info(fmt.Sprintf("Starting speech worker (%s)…", script))
-	p, err := spawn(python, script, home, w.log())
+	p, err := spawn(python, script, home, WorkerEnv(home), w.log())
 	if err != nil {
 		return internal("Failed to start the transcription worker: %s", err.Error())
 	}
@@ -194,11 +193,23 @@ func (w *Worker) log() *slog.Logger {
 	return slog.Default()
 }
 
-// spawn starts python script in dir with three pipes of its own. The pipes are plain
+// WorkerEnv is the environment the worker runs with: this process's, plus HF_HUB_OFFLINE=1
+// (speech-home.sh prepared the home, so the worker never needs the hub, and online it would
+// re-resolve `main` to the hub's current, broken upload) and, when HF_HOME is not set,
+// HF_HOME=<home>/huggingface, where speech-home.sh puts the models by default.
+func WorkerEnv(home string) []string {
+	env := append(os.Environ(), "HF_HUB_OFFLINE=1")
+	if _, set := os.LookupEnv("HF_HOME"); !set {
+		env = append(env, "HF_HOME="+filepath.Join(home, "huggingface"))
+	}
+	return env
+}
+
+// spawn starts python script in dir, with env, and three pipes of its own. The pipes are plain
 // os.Files handed to the child, so Wait (run in the background to reap it) never
 // races a read; the child gets a process group of its own, so a kill reaches whatever
 // it started too.
-func spawn(python, script, dir string, log *slog.Logger) (*process, error) {
+func spawn(python, script, dir string, env []string, log *slog.Logger) (*process, error) {
 	inR, inW, err := os.Pipe()
 	if err != nil {
 		return nil, err
@@ -219,6 +230,7 @@ func spawn(python, script, dir string, log *slog.Logger) (*process, error) {
 	}
 	cmd := exec.Command(python, script)
 	cmd.Dir = dir
+	cmd.Env = env
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = inR, outW, errW
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	startErr := cmd.Start()

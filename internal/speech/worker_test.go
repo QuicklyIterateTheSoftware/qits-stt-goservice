@@ -302,3 +302,35 @@ func asDomain(err error, target **Error) bool {
 	}
 	return ok
 }
+
+// The worker runs offline, always: speech-home.sh prepared the home, and online the
+// unchanged worker would re-resolve `main` to the hub's current, broken upload. HF_HOME
+// defaults to <home>/huggingface, where the script put the models, and an HF_HOME already
+// set is left alone.
+func TestTheWorkerRunsOfflineWithTheHomesModelCache(t *testing.T) {
+	const reporting = `echo "{\"text\": \"$HF_HUB_OFFLINE $HF_HOME\"}"; while IFS= read -r wav; do :; done`
+	t.Run("HF_HOME unset", func(t *testing.T) {
+		t.Setenv("HF_HOME", "")
+		os.Unsetenv("HF_HOME")
+		t.Setenv("HF_HUB_OFFLINE", "0")
+		w := stageWorker(t, `echo '{"ready": true}'; IFS= read -r wav`, reporting)
+		text, err := w.Transcribe("/clips/a.wav")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := "1 " + filepath.Join(w.Home, "huggingface"); text != want {
+			t.Fatalf("worker env %q, want %q", text, want)
+		}
+	})
+	t.Run("HF_HOME set", func(t *testing.T) {
+		t.Setenv("HF_HOME", "/models")
+		w := stageWorker(t, `echo '{"ready": true}'; IFS= read -r wav`, reporting)
+		text, err := w.Transcribe("/clips/a.wav")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if text != "1 /models" {
+			t.Fatalf("worker env %q, want %q", text, "1 /models")
+		}
+	})
+}

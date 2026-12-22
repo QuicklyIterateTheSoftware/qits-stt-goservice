@@ -194,7 +194,7 @@ func TestStories(t *testing.T) {
 		engine.Unseed(t)
 		r := transcribe(t)
 		if r.status != http.StatusInternalServerError ||
-			!strings.Contains(r.body, "create the speech venv") || !strings.Contains(r.body, testkit.NoPython) {
+			!strings.Contains(r.body, "Failed to bootstrap the speech home") || !strings.Contains(r.body, testkit.NoPython) {
 			t.Fatalf("%d %s", r.status, r.body)
 		}
 		// One call, the venv attempt: no pip install (nothing reached PyPI), no engine.
@@ -217,8 +217,9 @@ func TestStories(t *testing.T) {
 	})
 }
 
-// A fresh volume: the host interpreter builds the venv, pip installs onnx-asr into it
-// (both stand-ins: nothing is downloaded), the engine is spawned and answers. A second
+// A fresh volume: the real speech-home.sh runs against the stand-ins (the host interpreter
+// builds the venv, pip installs nothing, the fetch downloads nothing), checks the home by
+// having the engine transcribe check.wav, and the engine is spawned and answers. A second
 // clip bootstraps nothing.
 func TestAFreshSpeechHomeIsBootstrappedOnce(t *testing.T) {
 	idp, engine := environment(t, testkit.EngineOptions{Unseeded: true, HostPythonBuilds: true})
@@ -230,15 +231,18 @@ func TestAFreshSpeechHomeIsBootstrappedOnce(t *testing.T) {
 			t.Fatalf("%d %s", r.status, r.body)
 		}
 	}
-	want := []string{
-		"python3 -m venv venv -> 0",
-		"pip install --quiet onnx-asr[cpu,hub]==0.13.0 -> 0",
+	want := append(testkit.Bootstrapped(),
 		testkit.Spawned(),
 		testkit.Transcribed(testkit.Text),
 		testkit.Transcribed(testkit.Text),
-	}
+	)
 	if got := engine.CallsSince(0); !reflect.DeepEqual(got, want) {
 		t.Fatalf("calls %q, want %q", got, want)
+	}
+	// The pins are in the model cache the worker reads (HF_HOME unset: <home>/huggingface).
+	ref := filepath.Join(engine.Home, "huggingface", "hub", "models--istupakov--parakeet-tdt-0.6b-v2-onnx", "refs", "main")
+	if got, err := os.ReadFile(ref); err != nil || string(got) != "adf8a747f5575a5305f17542fba5c695b2adea18" {
+		t.Fatalf("%s: %q %v", ref, got, err)
 	}
 }
 
@@ -247,16 +251,17 @@ func TestWarmupOnStartSpawnsTheEngineBeforeTheFirstRequest(t *testing.T) {
 	idp, engine := environment(t, testkit.EngineOptions{Unseeded: true, HostPythonBuilds: true})
 	t.Setenv("QITS_SPEECH_WARMUP_ON_START", "true")
 	a := serve(t)
+	booted := len(testkit.Bootstrapped())
 	waitFor(t, "the warm engine", func() bool {
 		calls := engine.CallsSince(0)
-		return len(calls) == 3 && calls[2] == testkit.Spawned()
+		return len(calls) == booted+1 && calls[booted] == testkit.Spawned()
 	})
 	r := call(t, http.MethodPost, a.plain+route, clipBody(testkit.Clip()),
 		"Authorization", testkit.Bearer(idp.Person(t, "qits:admin")), "Content-Type", "application/json")
 	if r.status != http.StatusOK {
 		t.Fatalf("%d %s", r.status, r.body)
 	}
-	if got := engine.CallsSince(3); !reflect.DeepEqual(got, []string{testkit.Transcribed(testkit.Text)}) {
+	if got := engine.CallsSince(booted + 1); !reflect.DeepEqual(got, []string{testkit.Transcribed(testkit.Text)}) {
 		t.Fatalf("the first request spawned again: %q", got)
 	}
 }

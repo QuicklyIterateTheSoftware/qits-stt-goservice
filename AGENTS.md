@@ -17,16 +17,21 @@
 - **No test creates a venv, runs pip or downloads a model.** The engine is `internal/testkit`'s
   `/bin/sh` stand-in at `<home>/venv/bin/python`, recording every call into
   `<home>/engine/results.log`; the host interpreter is a stand-in that refuses (or, for the
-  fresh-home story, builds a stand-in venv). Assert on that recording, not on log lines.
-- **The venv and the models are built into the image at release, never downloaded at runtime.**
-  `docker/Dockerfile` creates `/opt/speech/venv`, installs `onnx-asr[cpu,hub]==0.13.0`, loads both
-  models once (the build fails unless the worker prints `{"ready": true}`), then sets
+  fresh-home story, builds a stand-in venv, against which the real `speech-home.sh` runs: the
+  engine does nothing with `-c` and answers the check clip). Assert on that recording, not on log
+  lines.
+- **One script prepares a speech home: `internal/speech/speech-home.sh <python> <home>`.** The image
+  build runs it (`/opt/speech`) and so does the lazy bootstrap (`Service.EnsureReady`, when
+  `<home>/venv/bin/python` is missing, as `sh <home>/speech-home.sh <python> <home>`); never prepare
+  a home anywhere else. It creates the venv, installs `onnx-asr[cpu,hub]==0.13.0`, fetches Parakeet
+  and silero at pinned hub revisions, writes each cache's `refs/main`, and checks the home: the
+  worker, offline, must transcribe the embedded `check.wav` (whisper.cpp's MIT `samples/jfk.wav`) to
+  text containing "ask not what your country can do for you". On failure it removes `<home>/venv`.
+  All pins are variables at its top: the current int8 Parakeet upload transcribes everything to "",
+  so never unpin them; the check is what vets a moved pin. The worker is always spawned with
   `HF_HUB_OFFLINE=1`. The release build needs PyPI and huggingface.co; the container needs neither
-  and has no volume. A new onnx-asr version is a change of the pin in the Dockerfile and
-  `speech.Package` together. The Parakeet and silero hub revisions are pinned (ARGs in the
-  Dockerfile): the current int8 Parakeet upload transcribes everything to "", so never unpin them,
-  and check a moved pin with a real clip, not with the ready greeting. The lazy bootstrap stays for runs outside the image. Follow-up
-  qits-4723: PyPI and Hugging Face pull-through caches in qits-artifacts.
+  and has no volume. Follow-up qits-4723: PyPI and Hugging Face pull-through caches in
+  qits-artifacts.
 - **python3.12, not python3**, in the image: ubi9's python3 is 3.9 and onnx-asr does not publish
   for it. `QITS_SPEECH_PYTHON` only creates the venv; every later call goes through
   `<home>/venv/bin/python`, so changing it after a venv exists changes nothing.
