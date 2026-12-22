@@ -1,5 +1,6 @@
 // Package contracts_test holds qits-stt-goservice to every platform contract check:
 //   - TestOpenAPI: docs/openapi.yml against the registered routes
+//   - TestRoles: the roles the document names against the running service
 //   - TestGoldenMasters: golden-masters/ replayed against this service
 //   - TestConsumerPacts: every deployed consumer pact against qits-stt-service
 //   - TestOwnPacts: pacts/ for qits-idp-service and qits-certificates-service
@@ -35,6 +36,11 @@ import (
 	"qits.wohlben.eu/qits-stt-goservice/internal/testkit"
 )
 
+func TestMain(m *testing.M) {
+	contracts.RoleFindingsFail = true
+	os.Exit(m.Run())
+}
+
 // The provider states this service answers for, and their params: what
 // golden-masters/index.json records (ProviderStates in the Java service).
 const (
@@ -49,6 +55,7 @@ const (
 // real HTTP, the speech service on a home staged with the contract engine, and a fake
 // idp whose admin bearer prepare adds to every request that carries none.
 type providerRig struct {
+	idp     *testkit.Idp
 	url     string
 	handler api.Handler
 	engine  *testkit.Engine
@@ -74,7 +81,7 @@ func start(t *testing.T) *providerRig {
 	srv := httptest.NewServer(api.New(h))
 	t.Cleanup(srv.Close)
 	admin := testkit.Bearer(idp.Person(t, api.RoleAdmin))
-	return &providerRig{url: srv.URL, handler: h, engine: engine, prepare: func(r *http.Request) {
+	return &providerRig{idp: idp, url: srv.URL, handler: h, engine: engine, prepare: func(r *http.Request) {
 		if r.Header.Get("Authorization") == "" {
 			r.Header.Set("Authorization", admin)
 		}
@@ -92,6 +99,16 @@ func (p *providerRig) states() map[string]func() map[string]any {
 	}
 }
 
+// setUp prepares a recorded state.
+func (p *providerRig) setUp(t *testing.T, name string) map[string]any {
+	t.Helper()
+	fn, ok := p.states()[name]
+	if !ok {
+		t.Fatalf("unknown golden-master state %q", name)
+	}
+	return fn()
+}
+
 func TestOpenAPI(t *testing.T) {
 	p := start(t)
 	contracts.CheckOpenAPI(t, contracts.OpenAPIOptions{
@@ -99,20 +116,22 @@ func TestOpenAPI(t *testing.T) {
 	})
 }
 
+func TestRoles(t *testing.T) {
+	p := start(t)
+	contracts.CheckRoles(t, contracts.RolesOptions{
+		Golden: contracts.GoldenOptions{BaseURL: p.url, Setup: p.setUp},
+		Authorization: func(t *testing.T, roles ...string) string {
+			return testkit.Bearer(p.idp.Person(t, roles...))
+		},
+	})
+}
+
 func TestGoldenMasters(t *testing.T) {
 	p := start(t)
-	handlers := p.states()
 	contracts.CheckGoldenMasters(t, contracts.GoldenOptions{
 		BaseURL: p.url,
 		Prepare: p.prepare,
-		Setup: func(t *testing.T, name string) map[string]any {
-			t.Helper()
-			fn, ok := handlers[name]
-			if !ok {
-				t.Fatalf("unknown golden-master state %q", name)
-			}
-			return fn()
-		},
+		Setup:   p.setUp,
 	})
 }
 

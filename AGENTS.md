@@ -39,7 +39,7 @@
   `exposure: private` rests on it.
 - **qits:system is admitted** on the transcription route, as on every Go service's role check
   (golib `auth.Validator`, owner ruling qits-3092). The Java service answered it 403.
-- **Contracts**: `internal/contracts/` verifies `docs/openapi.yml`, `golden-masters/`
+- **Contracts**: `internal/contracts/` verifies `docs/openapi.yml` with its roles, `golden-masters/`
   (`QITS_GOLDEN_UPDATE=true` rewrites the bodies; `index.json` is the declaration), every deployed
   consumer pact against `qits-stt-service` (none yet: it skips), the own `qits-idp-service` and
   `qits-certificates-service` pacts in `pacts/`, and the outbound call guard. It needs CGO with
