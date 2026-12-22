@@ -1,0 +1,61 @@
+# The API document of qits-stt, served at /stt/q/openapi and published as @apidocs/qits-stt.
+# Carried over from the Java service's generated document; internal/contracts TestOpenAPI holds it
+# to the routes (every operation routed, every route documented, every operation with an
+# operationId). Edit it with the routes.
+---
+openapi: 3.1.0
+components:
+  schemas:
+    Response:
+      type: object
+      properties:
+        text:
+          type: string
+    TranscribeRequest:
+      type: object
+      required:
+      - audioBase64
+      properties:
+        audioBase64:
+          type: string
+          pattern: \S
+  securitySchemes:
+    SecurityScheme:
+      type: openIdConnect
+      openIdConnectUrl: https://idp.qits.wohlben.eu/idp/.well-known/openid-configuration
+      description: Authentication
+paths:
+  /stt/api/transcriptions:
+    post:
+      operationId: transcribe
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TranscribeRequest"
+        required: true
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Response"
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+        "400":
+          description: Bad Request
+      summary: Transcribe
+      tags:
+      - Speech Controller
+      security:
+      - SecurityScheme:
+        - qits:admin
+        - qits:admin-agent
+        - qits:desk-admin
+        - qits:desk
+info:
+  title: qits-stt API
+  version: 2026.812.171728
