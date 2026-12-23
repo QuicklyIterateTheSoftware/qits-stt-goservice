@@ -1,6 +1,7 @@
 package speech
 
 import (
+	"context"
 	_ "embed"
 	"errors"
 	"fmt"
@@ -53,6 +54,12 @@ type Transcriber interface {
 	EnsureProcess() error
 }
 
+// TokenSource is the service's own platform bearer (auth.ClientCredentials).
+type TokenSource interface {
+	Token(ctx context.Context) (string, error)
+	Invalidate()
+}
+
 // Service is server-side speech-to-text with NVIDIA Parakeet (ONNX, CPU)
 // (TranscriptionService in the Java service). The speech home is bootstrapped lazily, once,
 // by speech-home.sh (the venv, the pinned onnx-asr and models, a check transcription); the
@@ -63,6 +70,11 @@ type Service struct {
 	Home string
 	// Python is the interpreter that creates the venv (QITS_SPEECH_PYTHON).
 	Python string
+	// Registry is the base URL of qits-artifacts, whose PyPI and Hugging Face caches the
+	// bootstrap downloads through.
+	Registry string
+	// Tokens is the credential for those caches.
+	Tokens TokenSource
 	// Executor runs the bootstrap commands.
 	Executor Executor
 	// Worker transcribes a staged clip.
@@ -121,14 +133,24 @@ func (s *Service) EnsureReady() error {
 		return nil
 	}
 	s.log().Info(fmt.Sprintf("Bootstrapping speech home %s (one-time)…", s.Home))
+	// A new token: a cached one may end seconds from now, and the downloads take minutes.
+	s.Tokens.Invalidate()
+	token, err := s.Tokens.Token(context.Background())
+	if err != nil {
+		return internal("Failed to bootstrap the speech home: %s", err.Error())
+	}
 	result := s.Executor.Exec([]string{"sh", filepath.Join(s.Home, "speech-home.sh"), s.Python, s.Home},
-		s.Home, BootstrapTimeout)
+		[]string{
+			"PIP_INDEX_URL=" + s.Registry + "/artifacts/pypi/pypi/simple",
+			"HF_ENDPOINT=" + s.Registry + "/artifacts/huggingface/hf",
+			"HF_TOKEN=" + token,
+		}, s.Home, BootstrapTimeout)
 	var failure error
 	switch {
 	case result.Err != nil:
 		failure = internal("Failed to bootstrap the speech home: %s", result.Err.Error())
 	case result.TimedOut || result.ExitCode != 0:
-		failure = internal("Failed to bootstrap the speech home: %s", tail(result.Stderr))
+		failure = internal("Failed to bootstrap the speech home: %s", tail(strings.ReplaceAll(result.Stderr, token, "<token>")))
 	}
 	if failure != nil {
 		// The script removes the venv itself on failure; a killed one (a timeout) could not.

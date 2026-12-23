@@ -22,8 +22,8 @@ It is host-side and not workspace-scoped:
 - `speech.Service` **bootstraps the speech home** lazily and once, when `<home>/venv/bin/python` is
   missing, by running `sh <home>/speech-home.sh <python> <home>`. `internal/speech/speech-home.sh` is
   the ONE place a speech home is prepared, used by the image build and by this lazy path alike: the
-  venv, `onnx-asr[cpu,hub]==0.13.0`, the Parakeet and silero models (~620 MB) at pinned hub
-  revisions, and a check that the worker transcribes a known clip. The image ran it at release (see
+  venv, `onnx-asr[cpu,hub]==0.13.0` and `huggingface_hub==2.8.0`, the Parakeet and silero
+  models (~620 MB) at pinned hub revisions, and a check that the worker transcribes a known clip. The image ran it at release (see
   "Operating it"), so there the bootstrap finds the venv and does nothing.
 
 `internal/speech/transcribe_worker.py` is the Java service's script byte for byte (owner ruling:
@@ -81,9 +81,9 @@ Plus the platform's: `QITS_DOMAIN`, `QITS_RESOURCE_IDP_*`, `QITS_TLS_*`, `QITS_S
 
 The venv and the Parakeet models are built into the image at release (`docker/Dockerfile`): the
 speech home is `/opt/speech`, not a volume, and the service declares none. The build runs
-`speech-home.sh python3.12 /opt/speech`: it creates the venv, installs `onnx-asr[cpu,hub]==0.13.0`,
-fetches both models at their pins, then runs the worker offline, hands it `check.wav` and requires
-exactly `{"ready": true}` and a `{"text": …}` containing "ask not what your country can do for you".
+`speech-home.sh python3.12 /opt/speech`: it creates the venv, installs `onnx-asr[cpu,hub]==0.13.0`
+and `huggingface_hub==2.8.0`, fetches both models at their pins, then runs the worker offline, hands it
+`check.wav` and requires exactly `{"ready": true}` and a `{"text": …}` containing "ask not what your country can do for you".
 So a build whose models do not load, or load and transcribe wrongly, fails at release rather than on
 a first request; on any failure the script removes `<home>/venv`, so a lazy bootstrap is retried by
 the next request instead of skipped. The running worker never contacts the hub. The first request
@@ -98,8 +98,23 @@ respawned once per request before the call gives up with a 500. A clip the worke
 Clips up to 25 s go through `recognize()` directly; longer ones are segmented with a silero VAD
 model, because plain `recognize()` tops out around 30 s.
 
-The release build needs PyPI (`pypi.org`, `files.pythonhosted.org`) and `huggingface.co` (and its
-download CDN); the container needs neither, so the repository carries no `.config/qits/egress.yml`
+A speech home takes its Python packages and models from the pull-through caches in qits-artifacts and
+never from the internet (qits-4723): `speech-home.sh` fails when `PIP_INDEX_URL` or `HF_ENDPOINT` is
+missing.
+
+| | Registry | Credential |
+|---|---|---|
+| image build | the one `GOPROXY`'s first entry names: the node mirror in a release build; else `https://registry.qits.<QITS_DOMAIN>` | none through the mirror (plain http, so `PIP_TRUSTED_HOST` names it); else the secret `qits-client-secret`, a platform JWT |
+| lazy bootstrap | `https://registry.qits.<QITS_DOMAIN>` | the service's own token |
+
+By hand, with `transcribe_worker.py`, `check.wav` and `speech-home.sh` copied into an empty `<home>`
+and the platform JWT in `HF_TOKEN`:
+
+    export PIP_INDEX_URL=https://registry.qits.<domain>/artifacts/pypi/pypi/simple
+    export HF_ENDPOINT=https://registry.qits.<domain>/artifacts/huggingface/hf
+    sh <home>/speech-home.sh python3.12 <home>
+
+The running container needs neither cache, so the repository carries no `.config/qits/egress.yml`
 (as qits-stt-service carried none). This is a deliberate change from the Java qits-stt-service, which
 downloaded on the first request into a volume; its reason, that a volume shadows the image path, no
 longer applies. A new onnx-asr version is a change of the one pin at the top of
@@ -114,8 +129,7 @@ transcribing the known clip, because `{"ready": true}` alone does not show that 
 Moving a pin is a change of that script, and its check is what vets it.
 
 Memory: the worker holds about 0.95 GiB after `ready` and peaked at 1.2 GiB on a 16-minute clip, so
-`memory: 1536m` in `deployments.yml`, which carries the numbers. Follow-up qits-4723 puts PyPI and Hugging
-Face pull-through caches in qits-artifacts, so the build downloads through the platform.
+`memory: 1536m` in `deployments.yml`, which carries the numbers.
 
 The interpreter is python3.12, not ubi9's `python3` (3.9): onnx-asr does not publish for 3.9, and
 `pip install` there fails with "Could not find a version that satisfies the requirement", which

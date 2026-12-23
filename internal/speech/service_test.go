@@ -2,10 +2,13 @@ package speech
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"sync"
@@ -20,14 +23,16 @@ type fakeExecutor struct {
 	commands [][]string
 	dirs     []string
 	timeouts []time.Duration
+	envs     [][]string
 	next     Result
 	// after runs once the command is recorded (to create the venv, as a real one would).
 	after func([]string)
 }
 
-func (f *fakeExecutor) Exec(command []string, dir string, timeout time.Duration) Result {
+func (f *fakeExecutor) Exec(command, env []string, dir string, timeout time.Duration) Result {
 	f.mu.Lock()
 	f.commands = append(f.commands, command)
+	f.envs = append(f.envs, env)
 	f.dirs = append(f.dirs, dir)
 	f.timeouts = append(f.timeouts, timeout)
 	after := f.after
@@ -61,10 +66,23 @@ func (f *fakeWorker) EnsureProcess() error {
 	return nil
 }
 
+// fakeTokens hands out token-1, then token-2 once that one is invalidated, and so on.
+type fakeTokens struct {
+	invalidated int
+	failWith    error
+}
+
+func (f *fakeTokens) Token(context.Context) (string, error) {
+	return fmt.Sprintf("token-%d", f.invalidated), f.failWith
+}
+
+func (f *fakeTokens) Invalidate() { f.invalidated++ }
+
 func newService(t *testing.T) (*Service, *fakeExecutor, *fakeWorker) {
 	t.Helper()
 	executor, worker := &fakeExecutor{}, &fakeWorker{}
-	return &Service{Home: filepath.Join(t.TempDir(), "speech"), Python: "python3", Executor: executor, Worker: worker}, executor, worker
+	return &Service{Home: filepath.Join(t.TempDir(), "speech"), Python: "python3",
+		Registry: "https://registry.qits.example.test", Tokens: &fakeTokens{}, Executor: executor, Worker: worker}, executor, worker
 }
 
 func TestBootstrapsTheVenvAndStagesTheAudioForTheWorker(t *testing.T) {
@@ -253,6 +271,33 @@ func TestATimedOutBootstrapFailsTheRequestAndLeavesNoVenv(t *testing.T) {
 	}
 }
 
+func TestTheBootstrapDownloadsThroughThePlatformsCachesWithAFreshToken(t *testing.T) {
+	s, executor, _ := newService(t)
+	executor.next = Result{ExitCode: 1, Stderr: "nope: token-1"}
+	err := s.EnsureReady()
+	assertError(t, err, http.StatusInternalServerError, "Failed to bootstrap the speech home: nope: <token>")
+	want := []string{
+		"PIP_INDEX_URL=https://registry.qits.example.test/artifacts/pypi/pypi/simple",
+		"HF_ENDPOINT=https://registry.qits.example.test/artifacts/huggingface/hf",
+		"HF_TOKEN=token-1",
+	}
+	if !reflect.DeepEqual(executor.envs[0], want) {
+		t.Fatalf("env %q, want %q", executor.envs[0], want)
+	}
+	if strings.Contains(strings.Join(executor.commands[0], " "), "token-1") {
+		t.Fatalf("the token is an argument: %q", executor.commands[0])
+	}
+}
+
+func TestWithoutATokenNothingIsBootstrapped(t *testing.T) {
+	s, executor, _ := newService(t)
+	s.Tokens = &fakeTokens{failWith: errors.New("the idp is away")}
+	assertError(t, s.EnsureReady(), http.StatusInternalServerError, "Failed to bootstrap the speech home: the idp is away")
+	if len(executor.commands) != 0 {
+		t.Fatalf("ran %q", executor.commands)
+	}
+}
+
 func TestABootstrapThatCannotStartFailsTheRequest(t *testing.T) {
 	s, executor, _ := newService(t)
 	executor.next = Result{ExitCode: -1, Err: errors.New("exec: \"sh\": executable file not found in $PATH")}
@@ -311,11 +356,11 @@ func TestConcurrentFirstRequestsBootstrapOnce(t *testing.T) {
 
 func TestTheProcessExecutorCapturesBothStreamsAndTheExitCode(t *testing.T) {
 	dir := t.TempDir()
-	r := ProcessExecutor{}.Exec([]string{"/bin/sh", "-c", "pwd; echo oops >&2; exit 3"}, dir, 10*time.Second)
+	r := ProcessExecutor{}.Exec([]string{"/bin/sh", "-c", "pwd; echo $GREETING >&2; exit 3"}, []string{"GREETING=oops"}, dir, 10*time.Second)
 	if r.Err != nil || r.ExitCode != 3 || strings.TrimSpace(r.Stdout) != dir || strings.TrimSpace(r.Stderr) != "oops" || r.TimedOut {
 		t.Fatalf("%+v", r)
 	}
-	r = ProcessExecutor{}.Exec([]string{"/bin/sh", "-c", "sleep 30"}, dir, 200*time.Millisecond)
+	r = ProcessExecutor{}.Exec([]string{"/bin/sh", "-c", "sleep 30"}, nil, dir, 200*time.Millisecond)
 	if !r.TimedOut || r.ExitCode == 0 {
 		t.Fatalf("a timed-out command: %+v", r)
 	}

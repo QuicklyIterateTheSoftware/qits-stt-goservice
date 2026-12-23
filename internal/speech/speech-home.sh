@@ -10,9 +10,18 @@
 # failure <home>/venv is removed again, so the next attempt starts over rather than finding a venv
 # and skipping the bootstrap.
 #
-# Three pins, all deliberate:
+# The packages and the models come from the platform's pull-through caches only (qits-4723), never
+# from pypi.org or huggingface.co. The caller names them in the environment:
+#
+#   PIP_INDEX_URL     required: <registry>/artifacts/pypi/pypi/simple
+#   HF_ENDPOINT       required: <registry>/artifacts/huggingface/hf
+#   HF_TOKEN          the platform JWT, for the registry itself; the node mirror takes none
+#   PIP_TRUSTED_HOST  <host:port> of the node mirror, which is plain http
+#
+# Four pins, all deliberate:
 #
 #   - onnx-asr[cpu,hub]==0.13.0;
+#   - huggingface_hub==2.8.0, because the Hugging Face cache follows this client's protocol;
 #   - the Parakeet model repository istupakov/parakeet-tdt-0.6b-v2-onnx at adf8a747 (2026-02-17)
 #     and silero's istupakov/silero-vad-onnx at b3e3ee3c (2026-03-22). The hub repositories are
 #     not stable: the int8 Parakeet files were re-uploaded from 2026-12-12 on, and from 41d4fb3b
@@ -31,6 +40,7 @@
 set -eu
 
 ONNX_ASR='onnx-asr[cpu,hub]==0.13.0'
+HUGGINGFACE_HUB='huggingface_hub==2.8.0'
 PARAKEET_REVISION=adf8a747f5575a5305f17542fba5c695b2adea18
 SILERO_REVISION=b3e3ee3cce4c11ceb63b1a0b229d916069c1ddf6
 CHECK_PHRASE='ask not what your country can do for you'
@@ -43,6 +53,15 @@ python=$1
 home=$2
 HF_HOME=${HF_HOME:-$home/huggingface}
 export HF_HOME
+
+: "${PIP_INDEX_URL:?speech-home needs the URL of the platform PyPI cache and never uses pypi.org}"
+: "${HF_ENDPOINT:?speech-home needs the URL of the platform Hugging Face cache and never uses huggingface.co}"
+export PIP_INDEX_URL HF_ENDPOINT
+export PIP_DISABLE_PIP_VERSION_CHECK=1 HF_HUB_DISABLE_XET=1 HF_HUB_DISABLE_TELEMETRY=1
+# What could name another source: pip's configuration files (/dev/null turns all of them off) and
+# variables, the hub's staging switch, which overrides HF_ENDPOINT, and its own token exchange.
+export PIP_CONFIG_FILE=/dev/null
+unset PIP_EXTRA_INDEX_URL PIP_FIND_LINKS PIP_PYPI_URL HUGGINGFACE_CO_STAGING HF_OIDC_RESOURCE
 
 for needed in transcribe_worker.py check.wav; do
   if [ ! -f "$home/$needed" ]; then
@@ -57,7 +76,15 @@ trap 'status=$?; if [ "$status" -ne 0 ]; then rm -rf "$home/venv"; fi' EXIT
 trap 'exit 143' HUP INT TERM
 
 "$python" -m venv "$home/venv"
-"$home/venv/bin/pip" install --quiet --no-cache-dir "$ONNX_ASR"
+# pip takes the credential from a netrc. It lies in the venv, so whatever removes an unfinished
+# venv removes it too.
+if [ -n "${HF_TOKEN:-}" ]; then
+  host=${PIP_INDEX_URL#*://}
+  export NETRC="$home/venv/netrc"
+  (umask 077; printf 'machine %s login oauth2 password %s\n' "${host%%[:/]*}" "$HF_TOKEN" > "$NETRC")
+fi
+"$home/venv/bin/pip" install --quiet --no-cache-dir "$ONNX_ASR" "$HUGGINGFACE_HUB"
+rm -f "$home/venv/netrc"
 
 # The one step that needs the hub: online even where the caller's environment says offline.
 HF_HUB_OFFLINE=0 "$home/venv/bin/python" -c "import onnx_asr; \

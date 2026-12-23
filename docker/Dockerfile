@@ -10,7 +10,7 @@
 # The transcription is NVIDIA Parakeet under a resident python process the service spawns and
 # talks to over pipes (README.md). So the runtime stage carries python3.12, the venv and the models:
 #
-#   - `/opt/speech/venv`, with `onnx-asr[cpu,hub]` pinned, built at release;
+#   - `/opt/speech/venv`, with `onnx-asr[cpu,hub]` and `huggingface_hub` pinned, built at release;
 #   - the model revisions pinned too (internal/speech/speech-home.sh says why);
 #   - the ~620 MB of Parakeet and silero models in `/opt/speech/huggingface`, downloaded at release
 #     and proved by transcribing a known clip;
@@ -21,11 +21,11 @@
 # ... (from versions: none)", which reads as a missing package rather than a too-old interpreter.
 # ubi9 gives 3.12 no `python3` alias, so QITS_SPEECH_PYTHON names it outright.
 #
-# The release build needs PyPI and huggingface.co (qits-4723 puts pull-through caches for both in
-# qits-artifacts); the running container needs neither and HF_HUB_OFFLINE=1 keeps the worker from
-# trying. This is a deliberate change from the Java qits-stt-service, which downloaded on the first
-# request into a volume; its reason (a volume shadows the image path) no longer applies, because the
-# speech home is no longer a volume.
+# The build takes the Python packages and the models from the platform's pull-through caches in
+# qits-artifacts only (qits-4723), never from PyPI or huggingface.co; the running container needs
+# neither and HF_HUB_OFFLINE=1 keeps the worker from trying. This is a deliberate change from the
+# Java qits-stt-service, which downloaded on the first request into a volume; its reason (a volume
+# shadows the image path) no longer applies, because the speech home is no longer a volume.
 
 ARG QITS_DOMAIN=wohlben.eu
 
@@ -81,11 +81,29 @@ RUN microdnf -y --setopt=install_weak_deps=0 --nodocs install python3.12 python3
 # the image a second time. Owned by 1001, group root and group-writable (an arbitrary UID with GID 0
 # works too): the service rewrites the three files here and stages WAVs under /opt/speech/tmp.
 # HF_HOME is where huggingface_hub keeps the models; it is otherwise under $HOME/.cache.
+#
+# The caches are at the registry GOPROXY's first entry names: a release build is given the node
+# mirror there, plain http and without a credential. Without one it is the platform's registry, and
+# the client secret, a platform JWT, is the credential.
 COPY internal/speech/transcribe_worker.py internal/speech/check.wav internal/speech/speech-home.sh /opt/speech/
 ENV HF_HOME=/opt/speech/huggingface
-RUN sh /opt/speech/speech-home.sh python3.12 /opt/speech \
- && chown -R 1001:root /opt/speech \
- && chmod -R g+rwX /opt/speech
+ARG QITS_DOMAIN
+ARG GOPROXY
+RUN --mount=type=secret,id=qits-client-secret \
+    set -eu; \
+    base="${GOPROXY:-}"; base="${base%%,*}"; \
+    case "$base" in \
+      */artifacts/go/go) base="${base%/artifacts/go/go}" ;; \
+      *) base="https://registry.qits.$QITS_DOMAIN" ;; \
+    esac; \
+    export PIP_INDEX_URL="$base/artifacts/pypi/pypi/simple" HF_ENDPOINT="$base/artifacts/huggingface/hf"; \
+    case "$base" in \
+      http://*) host="${base#http://}"; export PIP_TRUSTED_HOST="${host%%/*}" ;; \
+      *) HF_TOKEN="$(cat /run/secrets/qits-client-secret 2>/dev/null || true)"; export HF_TOKEN ;; \
+    esac; \
+    sh /opt/speech/speech-home.sh python3.12 /opt/speech; \
+    chown -R 1001:root /opt/speech; \
+    chmod -R g+rwX /opt/speech
 
 COPY --from=build --chown=1001:root /out/qits-stt-goservice /work/qits-stt-goservice
 

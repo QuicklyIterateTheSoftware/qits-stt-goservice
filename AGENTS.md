@@ -23,15 +23,20 @@
 - **One script prepares a speech home: `internal/speech/speech-home.sh <python> <home>`.** The image
   build runs it (`/opt/speech`) and so does the lazy bootstrap (`Service.EnsureReady`, when
   `<home>/venv/bin/python` is missing, as `sh <home>/speech-home.sh <python> <home>`); never prepare
-  a home anywhere else. It creates the venv, installs `onnx-asr[cpu,hub]==0.13.0`, fetches Parakeet
-  and silero at pinned hub revisions, writes each cache's `refs/main`, and checks the home: the
-  worker, offline, must transcribe the embedded `check.wav` (whisper.cpp's MIT `samples/jfk.wav`) to
-  text containing "ask not what your country can do for you". On failure it removes `<home>/venv`.
+  a home anywhere else. It creates the venv, installs `onnx-asr[cpu,hub]==0.13.0` and
+  `huggingface_hub==2.8.0`, fetches Parakeet and silero at pinned hub revisions, writes each
+  cache's `refs/main`, and checks the home: the worker, offline, must transcribe the embedded
+  `check.wav` (whisper.cpp's MIT `samples/jfk.wav`) to text containing "ask not what your country can do for you". On failure it removes `<home>/venv`.
   All pins are variables at its top: the current int8 Parakeet upload transcribes everything to "",
   so never unpin them; the check is what vets a moved pin. The worker is always spawned with
-  `HF_HUB_OFFLINE=1`. The release build needs PyPI and huggingface.co; the container needs neither
-  and has no volume. Follow-up qits-4723: PyPI and Hugging Face pull-through caches in
-  qits-artifacts.
+  `HF_HUB_OFFLINE=1`. The container needs no download and has no volume.
+- **The speech home downloads through qits-artifacts' caches only (qits-4723).** The script requires
+  `PIP_INDEX_URL` and `HF_ENDPOINT` and fails without them: never add a fallback to pypi.org or
+  huggingface.co. `HF_TOKEN` is the platform JWT; the script also writes it to `<home>/venv/netrc`
+  for pip (user `oauth2`, any other is a 401) and removes that right after the install.
+  `docker/Dockerfile` derives the registry from `GOPROXY` (the node mirror in a release build, no
+  credential), `Service.EnsureReady` uses `https://registry.qits.<QITS_DOMAIN>` with the service's own
+  token. Never put the token in an argument.
 - **python3.12, not python3**, in the image: ubi9's python3 is 3.9 and onnx-asr does not publish
   for it. `QITS_SPEECH_PYTHON` only creates the venv; every later call goes through
   `<home>/venv/bin/python`, so changing it after a venv exists changes nothing.

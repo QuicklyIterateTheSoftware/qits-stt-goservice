@@ -70,7 +70,7 @@ func VenvAttempted() string { return "python3 -m venv venv -> 1" }
 func Bootstrapped() []string {
 	return []string{
 		"python3 -m venv venv -> 0",
-		"pip install --quiet --no-cache-dir onnx-asr[cpu,hub]==0.13.0 -> 0",
+		"pip install --quiet --no-cache-dir onnx-asr[cpu,hub]==0.13.0 huggingface_hub==2.8.0 -> 0",
 		"fetch -> 0",
 		Spawned(),
 		"check check.wav -> " + Text,

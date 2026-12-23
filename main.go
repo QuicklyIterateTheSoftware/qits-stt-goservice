@@ -94,6 +94,8 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) (err error
 	transcription := &speech.Service{
 		Home:     cfg.SpeechHome,
 		Python:   cfg.SpeechPython,
+		Registry: "https://registry.qits." + cfg.Domain,
+		Tokens:   tokens,
 		Executor: speech.ProcessExecutor{},
 		Worker:   worker,
 		Log:      log,
