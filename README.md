@@ -5,6 +5,7 @@ Transcription runs server-side with NVIDIA Parakeet (ONNX, CPU) via
 [onnx-asr](https://pypi.org/project/onnx-asr/). It replaces the Quarkus `qits-stt-service`
 (qits-4335) with the same behaviour, the same worker script and the same contracts.
 
+    go run qits.wohlben.eu/qits-integrations-golib/openapigen generate   # after a change in docs/openapi.yml
     go vet ./...
     go test ./...      # no python, no venv, no model: the engine is a /bin/sh stand-in
 
@@ -46,7 +47,8 @@ can do for you, ask what you can do for your country".
     internal/ingress       the direct-ingress gate: bearer, qits_tok_, session paths, CORS
     internal/testkit       a fake idp, the recording stand-in engine, WAV clips
     internal/contracts     OpenAPI, golden masters, consumer pacts, own pacts, call guard
-    docs/openapi.yml       the API document, held to the routes
+    docs/openapi.yml       the API document; internal/apigen, the types and routes, is generated from it
+    openapigen.yaml        the routes that are no operation, each with a reason; the release refuses others
     golden-masters/        the provider golden masters (application qits-stt)
     pacts/                 this service's consumer pacts (idp, certificates)
 

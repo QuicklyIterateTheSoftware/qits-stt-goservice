@@ -1,13 +1,20 @@
 # The API document of qits-stt, served at /stt/q/openapi and published as @apidocs/qits-stt.
-# Carried over from the Java service's generated document; internal/contracts TestOpenAPI holds it
-# to the routes (every operation routed, every route documented, every operation with an
-# operationId). Edit it with the routes.
+# Carried over from the Java service's generated document. Edit it by hand, then run openapigen
+# (README.md): internal/apigen, the types and routes the service is made of, is generated from it.
+# Properties stand in the order they are sent, and required says that a field is always there.
 ---
 openapi: 3.1.0
 components:
   schemas:
+    Message:
+      type: object
+      required: [message]
+      properties:
+        message:
+          type: string
     Response:
       type: object
+      required: [text]
       properties:
         text:
           type: string
@@ -19,6 +26,30 @@ components:
         audioBase64:
           type: string
           pattern: \S
+          # Read as it was sent: a number or a boolean counts as its text.
+          x-qits-raw: true
+    Violation:
+      type: object
+      description: The audio is missing or blank.
+      required: [title, status, violations]
+      properties:
+        title:
+          type: string
+        status:
+          type: integer
+          format: int32
+        violations:
+          type: array
+          items:
+            $ref: "#/components/schemas/ViolationEntry"
+    ViolationEntry:
+      type: object
+      required: [field, message]
+      properties:
+        field:
+          type: string
+        message:
+          type: string
   securitySchemes:
     SecurityScheme:
       type: openIdConnect
@@ -46,7 +77,18 @@ paths:
         "403":
           description: Not Allowed
         "400":
-          description: Bad Request
+          description: "The audio is missing or blank (Violation), or is no base64, too large or no audio (Message)"
+          x-qits-empty: "The body is no JSON object, or audioBase64 is an object or a list."
+          content:
+            application/json:
+              schema:
+                oneOf:
+                - $ref: "#/components/schemas/Message"
+                - $ref: "#/components/schemas/Violation"
+        "413":
+          description: The body is larger than 64 MiB
+        "415":
+          description: The body is not application/json
       summary: Transcribe
       tags:
       - Speech Controller

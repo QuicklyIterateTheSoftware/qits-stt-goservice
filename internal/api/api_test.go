@@ -13,6 +13,7 @@ import (
 
 	"qits.wohlben.eu/qits-integrations-golib/auth"
 	"qits.wohlben.eu/qits-integrations-golib/health"
+	"qits.wohlben.eu/qits-stt-goservice/internal/apigen"
 	"qits.wohlben.eu/qits-stt-goservice/internal/speech"
 	"qits.wohlben.eu/qits-stt-goservice/internal/testkit"
 )
@@ -109,11 +110,11 @@ func TestMissingAudioIsRejected(t *testing.T) {
 			if a.status != http.StatusBadRequest {
 				t.Fatalf("status %d (%s)", a.status, a.body)
 			}
-			var v Violation
+			var v apigen.Violation
 			if err := json.Unmarshal(a.body, &v); err != nil {
 				t.Fatal(err)
 			}
-			want := Violation{Title: "Constraint Violation", Status: 400, Violations: []ViolationEntry{{
+			want := apigen.Violation{Title: "Constraint Violation", Status: 400, Violations: []apigen.ViolationEntry{{
 				Field: "transcribe.request.audioBase64", Message: "must not be blank",
 			}}}
 			if v.Title != want.Title || v.Status != want.Status || len(v.Violations) != 1 || v.Violations[0] != want.Violations[0] {

@@ -9,6 +9,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -18,11 +19,13 @@ import (
 	"net/http"
 	"strings"
 
+	"qits.wohlben.eu/qits-integrations-golib/apicall"
 	"qits.wohlben.eu/qits-integrations-golib/auth"
 	"qits.wohlben.eu/qits-integrations-golib/health"
 	"qits.wohlben.eu/qits-integrations-golib/httpx"
 	"qits.wohlben.eu/qits-stt-goservice/docs"
 	"qits.wohlben.eu/qits-stt-goservice/internal/apidocs"
+	"qits.wohlben.eu/qits-stt-goservice/internal/apigen"
 	"qits.wohlben.eu/qits-stt-goservice/internal/speech"
 )
 
@@ -44,6 +47,9 @@ const (
 
 // Roles are the roles of the transcription route, in the order the document lists them.
 var Roles = []string{RoleAdmin, RoleAdminAgent, RoleDeskAdmin, RoleDesk}
+
+// wire is how callers know this service, which wrote its answers as the Java service did.
+var wire = apicall.Options{NoNewline: true, PlainHTML: true}
 
 // TranscriptionsPath is the one route.
 const TranscriptionsPath = "/stt/api/transcriptions"
@@ -90,7 +96,8 @@ func (h Handler) Register(mux *http.ServeMux) {
 // RegisterDocumented mounts the routes docs/openapi.yml documents (what
 // contracts.CheckOpenAPI records).
 func (h Handler) RegisterDocumented(mux RouteMux) {
-	mux.Handle("POST "+TranscriptionsPath, h.requireRoles(Roles...)(http.HandlerFunc(h.transcribe)))
+	gate := apicall.Roles(h.requireRoles, map[apicall.Operation][]string{apigen.OpTranscribe: Roles})
+	apigen.RegisterSpeechController(mux, h, gate, h.failed, wire)
 }
 
 func (h Handler) requireRoles(roles ...string) func(http.Handler) http.Handler {
@@ -100,86 +107,62 @@ func (h Handler) requireRoles(roles ...string) func(http.Handler) http.Handler {
 	return h.Validator.Middleware(roles...)
 }
 
-// transcribe is SpeechController.transcribe: JSON in, the base64 decoded here, the
+// Transcribe is SpeechController.transcribe: JSON in, the base64 decoded here, the
 // clip to the speech service, the transcript back.
-func (h Handler) transcribe(w http.ResponseWriter, r *http.Request) {
-	if !consumesJSON(r.Header.Get("Content-Type")) {
+func (h Handler) Transcribe(_ context.Context, call apigen.TranscribeCall) (none apigen.TranscribeAnswer, _ error) {
+	if !consumesJSON(call.ContentType()) {
 		// @Consumes(APPLICATION_JSON): refused before the method is entered.
-		w.WriteHeader(http.StatusUnsupportedMediaType)
-		return
+		return apigen.Transcribe415(), nil
 	}
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxBodyBytes))
-	if err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
-			w.WriteHeader(http.StatusRequestEntityTooLarge)
-			return
-		}
-		w.WriteHeader(http.StatusBadRequest)
-		return
+	body, err := call.Body(MaxBodyBytes)
+	if tooLarge := new(http.MaxBytesError); errors.As(err, &tooLarge) {
+		return apigen.Transcribe413(), nil
 	}
-	audio, ok, malformed := audioBase64(raw)
+	if err != nil && !errors.Is(err, io.EOF) { // no body is a request without audio
+		return apigen.Transcribe400Empty(), nil
+	}
+	audio, malformed := audioText(body.AudioBase64)
 	if malformed {
-		// A body Jackson cannot read as the request record.
-		w.WriteHeader(http.StatusBadRequest)
-		return
+		return apigen.Transcribe400Empty(), nil
 	}
-	if !ok || blank(audio) {
-		writeViolation(w)
-		return
+	if blank(audio) {
+		return apigen.Transcribe400AsViolation(apigen.Violation{
+			Title:  "Constraint Violation",
+			Status: http.StatusBadRequest,
+			Violations: []apigen.ViolationEntry{{
+				Field:   "transcribe.request.audioBase64",
+				Message: "must not be blank",
+			}},
+		}), nil
 	}
 	wav, err := decodeBase64(audio)
 	if err != nil {
-		writeMessage(w, http.StatusBadRequest, "audioBase64 is not valid base64")
-		return
+		return apigen.Transcribe400AsMessage(apigen.Message{Message: "audioBase64 is not valid base64"}), nil
 	}
 	text, err := h.Speech.Transcribe(wav)
-	if err != nil {
-		h.writeError(w, err)
-		return
+	var domain *speech.Error
+	if errors.As(err, &domain) && domain.Status == http.StatusBadRequest {
+		return apigen.Transcribe400AsMessage(messageOf(domain)), nil
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"text": text})
+	if err != nil {
+		return none, err
+	}
+	return apigen.Transcribe200(apigen.Response{Text: text}), nil
 }
 
-// audioBase64 reads the request record. ok is false when audioBase64 is missing or
-// null (or the body is empty or null); malformed is true for a body that is not a JSON
-// object, or an audioBase64 that is an object or an array. A number or a boolean is
-// taken as its text, as Jackson coerces scalars into a String.
-func audioBase64(raw []byte) (audio string, ok, malformed bool) {
-	if len(bytes.TrimSpace(raw)) == 0 {
-		return "", false, false
+// audioText is audioBase64 as a text, "" when it is missing or null. A number or a
+// boolean is taken as its text, as Jackson coerces scalars into a String; an object or
+// an array is malformed.
+func audioText(raw json.RawMessage) (audio string, malformed bool) {
+	switch {
+	case len(raw) == 0 || string(raw) == "null":
+		return "", false
+	case raw[0] == '"':
+		return audio, json.Unmarshal(raw, &audio) != nil
+	case raw[0] == '{' || raw[0] == '[':
+		return "", true
 	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	var body any
-	if err := decoder.Decode(&body); err != nil {
-		return "", false, true
-	}
-	if decoder.More() {
-		return "", false, true
-	}
-	if body == nil {
-		return "", false, false
-	}
-	object, isObject := body.(map[string]any)
-	if !isObject {
-		return "", false, true
-	}
-	switch v := object["audioBase64"].(type) {
-	case nil:
-		return "", false, false
-	case string:
-		return v, true, false
-	case json.Number:
-		return v.String(), true, false
-	case bool:
-		if v {
-			return "true", true, false
-		}
-		return "false", true, false
-	default:
-		return "", false, true
-	}
+	return string(raw), false
 }
 
 // blank is @NotBlank: nothing but characters up to U+0020, as String.trim strips them.
@@ -205,23 +188,24 @@ func consumesJSON(contentType string) bool {
 	return err == nil && media == "application/json"
 }
 
-// writeError is SttExceptionMapper: a domain error's status with {"message": …}, the
-// status's reason phrase when the message is blank.
-func (h Handler) writeError(w http.ResponseWriter, err error) {
+// failed is SttExceptionMapper for what is no answer of the document: {"message": …} of
+// the domain's 500, the status's reason phrase of anything else.
+func (h Handler) failed(_ *http.Request, err error) any {
 	var domain *speech.Error
 	if !errors.As(err, &domain) {
 		h.log().Error("transcription failed", "error", err)
-		writeMessage(w, http.StatusInternalServerError, http.StatusText(http.StatusInternalServerError))
-		return
+		return apigen.Message{Message: http.StatusText(http.StatusInternalServerError)}
 	}
-	if domain.Status >= 500 {
-		h.log().Warn("transcription failed", "status", domain.Status, "error", domain.Message)
+	h.log().Warn("transcription failed", "status", domain.Status, "error", domain.Message)
+	return messageOf(domain)
+}
+
+// messageOf is what a domain error says, its status's reason phrase when that is blank.
+func messageOf(e *speech.Error) apigen.Message {
+	if strings.TrimSpace(e.Message) == "" {
+		return apigen.Message{Message: http.StatusText(e.Status)}
 	}
-	message := domain.Message
-	if strings.TrimSpace(message) == "" {
-		message = http.StatusText(domain.Status)
-	}
-	writeMessage(w, domain.Status, message)
+	return apigen.Message{Message: e.Message}
 }
 
 func (h Handler) log() *slog.Logger {
@@ -229,34 +213,6 @@ func (h Handler) log() *slog.Logger {
 		return h.Log
 	}
 	return slog.Default()
-}
-
-func writeMessage(w http.ResponseWriter, status int, message string) {
-	writeJSON(w, status, map[string]string{"message": message})
-}
-
-// Violation is the body a @NotBlank refusal answers with (Quarkus' ViolationReport).
-type Violation struct {
-	Title      string           `json:"title"`
-	Status     int              `json:"status"`
-	Violations []ViolationEntry `json:"violations"`
-}
-
-// ViolationEntry is one constraint violation.
-type ViolationEntry struct {
-	Field   string `json:"field"`
-	Message string `json:"message"`
-}
-
-func writeViolation(w http.ResponseWriter) {
-	writeJSON(w, http.StatusBadRequest, Violation{
-		Title:  "Constraint Violation",
-		Status: http.StatusBadRequest,
-		Violations: []ViolationEntry{{
-			Field:   "transcribe.request.audioBase64",
-			Message: "must not be blank",
-		}},
-	})
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
