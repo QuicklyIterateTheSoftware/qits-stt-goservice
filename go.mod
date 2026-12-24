@@ -7,7 +7,7 @@ require (
 	github.com/pact-foundation/pact-go/v2 v2.9.1
 	qits.wohlben.eu/qits-certificates-golden-masters v0.20261223.204742
 	qits.wohlben.eu/qits-idp-golden-masters v0.20261219.212634
-	qits.wohlben.eu/qits-integrations-golib v0.20261224.155102
+	qits.wohlben.eu/qits-integrations-golib v0.20261224.210138
 )
 
 require (
