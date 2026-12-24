@@ -123,7 +123,7 @@ func NewIdp(t testing.TB) *Idp {
 		token, ok := idp.opaque[body.Token]
 		idp.mu.Unlock()
 		if !ok {
-			w.WriteHeader(http.StatusNotFound)
+			http.Error(w, `{"error":"not_found"}`, http.StatusNotFound)
 			return
 		}
 		writeJSON(w, map[string]any{"accessToken": token, "expiresIn": 3600})
