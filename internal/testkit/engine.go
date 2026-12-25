@@ -406,8 +406,10 @@ for field in "$@"; do line="$line$tab$field"; done
 printf '%s\n' "$line" >> "$dir/results.log"
 if [ "$1" = "-m" ] && [ "$2" = "venv" ] && [ -n "$3" ]; then
   mkdir -p "$3/bin"
-  cp "$dir/python.template" "$3/bin/python" && chmod 755 "$3/bin/python"
-  cp "$dir/pip.template" "$3/bin/pip" && chmod 755 "$3/bin/pip"
+  # Hard links, not cp: on ZFS, cp of a file written a moment ago can block for a pool sync,
+  # many seconds. The templates are 0755 already and outlive a venv that is removed.
+  ln "$dir/python.template" "$3/bin/python"
+  ln "$dir/pip.template" "$3/bin/pip"
   exit 0
 fi
 exit 2
